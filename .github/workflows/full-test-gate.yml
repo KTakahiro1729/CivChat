@@ -59,14 +59,20 @@ jobs:
     # Audit problem 3 (2026-12-18): the flag-on digest baselines
     # (tools/flag_baseline.py) were previously checked only by hand,
     # so a break of flag-off/flag-on equivalence could pass the gate
-    # unnoticed.  This job runs the full check (every config builds a
-    # one-year world; measured ~17-30s per config on the local VM) as
-    # an independent job: it is deliberately not wired into the gate
-    # job's merge, so the gate's structure and duration are unchanged
-    # and a baseline failure surfaces here on its own.
-    name: Flag baseline check
+    # unnoticed.
+    #
+    # Canary split (2026-12-19, plan section 3.9 case C): the gate no
+    # longer runs every config. It runs the canary set defined in
+    # tools/flag_baseline.py (base + all_on + one representative
+    # composite per flag family; 10 of 50 configs). The full set runs
+    # weekly as advice only in flag-baseline-full.yml, which is not
+    # wired to pull requests or pushes and never gates anything. A
+    # change that touches a specific flag is expected to run
+    # `check --canary --only <that config>` locally (or in review)
+    # until the scheduled full run covers it.
+    name: Flag baseline check (canary)
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 15
     steps:
       - name: Check out
         uses: actions/checkout@v4
@@ -79,8 +85,8 @@ jobs:
       - name: Install numpy 1.26.4 (same version as the local gate environment)
         run: pip install "numpy==1.26.4"
 
-      - name: Check the flag-on digest baselines against the golden
-        run: python tools/flag_baseline.py check
+      - name: Check the canary flag-on digest baselines against the golden
+        run: python tools/flag_baseline.py check --canary
 
   plan:
     name: Plan shards

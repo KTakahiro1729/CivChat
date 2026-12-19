@@ -16,6 +16,13 @@ Usage:
                                             # re-record only those rows,
                                             # merged into the existing golden
     python tools/flag_baseline.py check    # compare against the golden
+    python tools/flag_baseline.py check --canary
+                                            # gate subset only (base,
+                                            # all_on, representative
+                                            # composites; plan 3.9)
+    python tools/flag_baseline.py check --canary --only prices,media
+                                            # canary plus the configs a
+                                            # change touches
 
 The golden file is tools/flag_baseline_golden.json. A digest change is
 not automatically wrong, but it must be explainable from the change
@@ -181,6 +188,26 @@ def run_config(name, extra, workdir):
                 event_count=dig['event_count'], seconds=seconds)
 
 
+# Canary set (2026-12-19, plan section 3.9 case C): the gate no longer
+# runs every config. It runs base, the all_on ceiling, and a
+# representative composite from each flag family (multi-flag chains
+# where interference would actually show up). The remaining configs
+# run on a schedule as advice only (see
+# .github/workflows/flag-baseline-full.yml). A change that touches a
+# specific flag adds that flag's config on top via `check --only`.
+CANARY_CONFIGS = [
+    'base',
+    'learning_teaching',
+    'precedent',
+    'world_records',
+    'emotion_shuffle',
+    'dissonance',
+    'background_terms',
+    'material_economy',
+    'history_loss_reactivation',
+    'all_on',
+]
+
 CONFIG_NAMES = [name for name, _extra in CONFIGS]
 
 
@@ -317,23 +344,39 @@ def do_record(only):
     return 0
 
 
+def parse_only(argv):
+    only = None
+    if '--canary' in argv:
+        only = set(CANARY_CONFIGS)
+    if '--only' in argv:
+        raw = argv[argv.index('--only') + 1]
+        extra = {name.strip() for name in raw.split(',') if name.strip()}
+        only = extra if only is None else only | extra
+    return only
+
+
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else 'check'
     if mode == 'record':
-        only = None
-        if '--only' in sys.argv:
-            raw = sys.argv[sys.argv.index('--only') + 1]
-            only = {name.strip() for name in raw.split(',') if name.strip()}
-        return do_record(only)
-    results = compute_all()
+        return do_record(parse_only(sys.argv))
+    only = parse_only(sys.argv)
+    if only is not None:
+        unknown = [n for n in only if n not in CONFIG_NAMES]
+        if unknown:
+            print(f'CHECK REFUSED: unknown configs {unknown}')
+            return 1
+    results = compute_all(only)
     golden_rows = load_golden()
     golden = {row['name']: row for row in golden_rows}
     fields = ('period', 'gate', 'world_digest', 'events_digest', 'event_count')
     diffs = []
     for problem in validate_rows(results, 'computed'):
         diffs.append((problem,))
-    for problem in check_name_set([r['name'] for r in golden_rows], 'golden'):
-        diffs.append((problem,))
+    if only is None:
+        # A full check also verifies the golden covers exactly CONFIGS;
+        # a subset check (canary / --only) only verifies its own rows.
+        for problem in check_name_set([r['name'] for r in golden_rows], 'golden'):
+            diffs.append((problem,))
     for row in results:
         old = golden.get(row['name'])
         if old is None:

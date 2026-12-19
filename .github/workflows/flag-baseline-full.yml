@@ -1,0 +1,34 @@
+# Full flag-baseline check, advisory only (2026-12-19, plan 3.9 case C).
+#
+# The pull-request gate (full-test-gate.yml) runs only the canary set
+# of flag_baseline configs. This workflow runs ALL configs on a
+# schedule -- weekly, Mondays 03:17 JST (Sundays 18:17 UTC) -- plus on
+# manual dispatch. It is deliberately not triggered by pull_request or
+# push: a failure here is advice to investigate, never a gate.
+
+name: Flag baseline full check (advisory)
+
+on:
+  schedule:
+    - cron: "17 18 * * 0"
+  workflow_dispatch:
+
+jobs:
+  flag-baseline-full:
+    name: Flag baseline check (all configs, advisory)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12 (same as the local gate environment)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install numpy 1.26.4 (same version as the local gate environment)
+        run: pip install "numpy==1.26.4"
+
+      - name: Check every flag-on digest baseline against the golden
+        run: python tools/flag_baseline.py check
