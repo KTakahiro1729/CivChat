@@ -13,7 +13,7 @@ to those enumerations:
   candidate set, so it is excluded from the lost set (ledger #32's
   refinement, promised for the moment the mark was introduced).
   The loss is written to
-  the loss log with the lost hypothesis ids and their forms, so the
+  the loss log with the complete records of the lost hypotheses, so the
   loss itself leaves a trace: a reference to a lost hypothesis
   resolves as lost, never as silently absent, and no past record is
   rewritten (the loss is a loss of records, not a rewrite of past
@@ -47,12 +47,34 @@ Step 2 (archive capacity): the world parameter
 holds (institution_archives.apply_capacity). The parameter is a
 world parameter precisely so it can be switched per branch
 (start-declaration (b)); absent, the record is unbounded and
-unchanged.
+unchanged. Capacity shedding is a reversible access restriction on
+the recorded vessel, not a loss: the institution's append-only
+state is untouched, so raising or removing the capacity restores
+the shed rows on the next record (review U-61). It must not be
+read as irreversible loss; the losses of step 1 (a trace stub, an
+emptied belief store) are the irreversible kind, undone only by
+reactivation.
 
 Step 3 (trace-dependent reactivation): a lost entry can be
 reactivated -- the belief hypotheses recorded in the loss entry are
-restored to the bearer's store, and a lost archive is rebuilt in
-full. The per-period probability rises with the trace the loss left
+restored in full, and a lost archive is rebuilt in full. A belief
+bearer is dead by the time of the loss, so restored hypotheses do
+NOT go back into the bearer's live hypothesis store (that would
+read as the deceased believing again, connected to no living
+subject -- review U-55): they are restored under the store's
+'rediscovered' shelf, marked 'reactivated', as a recovered record
+-- the same shape as an archive, whose reactivation rebuilds the
+record vessel without resurrecting the institution. The loss entry
+preserves the complete hypothesis record (a deepcopy of the whole
+record, not only id/form/status -- review U-56), so the restoration
+is complete rather than a partial reconstruction, and the
+'reactivated' mark keeps restored records distinguishable from
+ones the bearer held while alive. The trace amount and the
+restored information are separate quantities (review U-57): the
+trace governs only the reactivation probability, never how much is
+restored, and each reactivation record states both ('trace' and
+'restored'/'restored_rows') so an analysis cannot conflate them.
+The per-period probability rises with the trace the loss left
 (lost hypothesis count for beliefs; held history + motion rows for
 archives): p = 1 - exp(-trace / scale) with the world parameter
 ``history_reactivation_scale``. The flat对照 parameter
@@ -63,9 +85,12 @@ trace-independent constant probability, so the acceptance contrast
 coefficients are parameters).
 
 3-C declaration (plan section 3.7): the reactivation draws use a
-new dedicated RNG domain, 'history-loss-reactivation-v1', keyed by
-(holder kind, holder, loss period, current period) through
-deferred_probability.keyed_rng. Keying by the loss and current
+dedicated RNG domain, 'history-loss-reactivation-v2', keyed by
+(world seed, holder kind, holder, loss period, current period)
+through deferred_probability.keyed_rng. The world seed is part of
+the key (review U-58; the v1 domain omitted it, so identical losses
+in worlds with different seeds drew identical values and were not
+independent replications). Keying by the loss and current
 period makes each period's trial reproducible and prevents a
 resumed run from drawing twice for the same trial. Reactivation
 only ever trials entries lost in an earlier period, and each entry
@@ -75,6 +100,7 @@ knows to rebuild the archive in full).
 """
 
 import math
+from copy import deepcopy
 
 import deferred_probability
 import history_base
@@ -85,7 +111,14 @@ LOG_KEY = 'history_loss_log'
 CAPACITY_KEY = institution_archives.CAPACITY_KEY
 SCALE_KEY = 'history_reactivation_scale'
 FLAT_KEY = 'history_reactivation_flat_rate'
-REACTIVATION_DOMAIN = 'history-loss-reactivation-v1'
+REACTIVATION_DOMAIN = 'history-loss-reactivation-v2'
+
+# Sentinel for configure_reactivation: passing CLEAR for scale or
+# flat_rate removes that parameter from the world (review U-59).
+# None keeps its long-standing meaning of "leave unchanged", which
+# is why a distinct sentinel is needed to switch a world that was
+# given a flat rate back to the trace-dependent shape.
+CLEAR = object()
 
 
 def enabled(w):
@@ -109,11 +142,23 @@ def configure_capacity(w, capacity):
 
 
 def configure_reactivation(w, scale=None, flat_rate=None):
-    if scale is not None:
+    """Set (or, with CLEAR, remove) the reactivation parameters.
+
+    None leaves the corresponding parameter unchanged. CLEAR
+    removes it: in particular, clearing flat_rate returns a world
+    to the trace-dependent shape set by scale (review U-59; before
+    this, a flat rate, once set, could never be lifted, and the
+    flat key silently shadowed any scale set afterwards).
+    """
+    if scale is CLEAR:
+        w.pop(SCALE_KEY, None)
+    elif scale is not None:
         if scale <= 0:
             raise ValueError('history reactivation scale must be > 0')
         w[SCALE_KEY] = scale
-    if flat_rate is not None:
+    if flat_rate is CLEAR:
+        w.pop(FLAT_KEY, None)
+    elif flat_rate is not None:
         if not 0 <= flat_rate <= 1:
             raise ValueError('history reactivation flat rate must be '
                              'within [0, 1]')
@@ -140,11 +185,19 @@ def _lose_beliefs(w, entry, log):
                    for hyp in other.get('hypotheses', {}).values()
                    if hyp.get('origin') == 'taught'
                    and hyp.get('taught_from') == holder}
-    lost = [{'id': hyp_id,
-             'form': hyp.get('form'),
-             'status': hyp.get('status')}
-            for hyp_id, hyp in sorted(hypotheses.items())
-            if hyp_id not in transmitted]
+    # The loss entry preserves the complete hypothesis record (a
+    # deepcopy of every field -- origin, taught_from, source_hyp_id,
+    # evidence_refs, the season fields -- plus the id it was stored
+    # under), so a later reactivation restores the hypothesis as it
+    # was, not a partial reconstruction from id/form/status alone
+    # (review U-56).
+    lost = []
+    for hyp_id, hyp in sorted(hypotheses.items()):
+        if hyp_id in transmitted:
+            continue
+        preserved = deepcopy(hyp)
+        preserved['id'] = hyp_id
+        lost.append(preserved)
     if hypotheses:
         store['hypotheses'] = {}
     record = {'version': VERSION, 'period': w['period'],
@@ -238,18 +291,24 @@ def _reactivated(w):
 def _reactivate_beliefs(w, entry, log):
     holder = entry['holder']
     store = w.setdefault('beliefs', {}).setdefault(holder, {})
-    hypotheses = store.setdefault('hypotheses', {})
+    # The bearer is dead (the loss is what made these hypotheses
+    # lost), so the restored records do not re-enter the live
+    # hypothesis store: they are shelved as 'rediscovered' records,
+    # marked 'reactivated', in the complete form the loss preserved
+    # (review U-55, U-56, U-57).
+    rediscovered = store.setdefault('rediscovered', {})
     for lost in entry.get('hypotheses', []):
-        restored = {}
-        if lost.get('status') is not None:
-            restored['status'] = lost['status']
-        if lost.get('form') is not None:
-            restored['form'] = lost['form']
-        hypotheses[lost['id']] = restored
+        restored = deepcopy(lost)
+        hyp_id = restored.pop('id')
+        restored['reactivated'] = True
+        restored['reactivated_period'] = w['period']
+        rediscovered[hyp_id] = restored
     record = {'version': VERSION, 'period': w['period'],
               'kind': 'belief_reactivated', 'holder_kind': 'person',
               'holder': holder, 'count': len(entry.get('hypotheses', [])),
-              'lost_period': entry.get('period')}
+              'lost_period': entry.get('period'),
+              'restored_as': 'rediscovered_record',
+              'trace': trace_amount(entry), 'restored': 'full'}
     log.append(record)
     return record
 
@@ -259,8 +318,9 @@ def _reactivate_archive(w, entry, log):
     record = {'version': VERSION, 'period': w['period'],
               'kind': 'archive_reactivated',
               'holder_kind': 'institution', 'holder': holder,
-              'lost_period': entry.get('period')}
-    log.append(record)
+              'lost_period': entry.get('period'),
+              'trace': trace_amount(entry), 'restored': 'full',
+              'restored_rows': 0}
     archives = w.get(institution_archives.RECORD_KEY, {})
     institution = w.get('institutions', {}).get(holder)
     if holder in archives and institution is not None:
@@ -269,6 +329,9 @@ def _reactivate_archive(w, entry, log):
         if capacity is not None:
             institution_archives.apply_capacity(rebuilt, capacity)
         archives[holder] = rebuilt
+        record['restored_rows'] = (len(rebuilt.get('history', []))
+                                   + len(rebuilt.get('motions', [])))
+    log.append(record)
     return record
 
 
@@ -297,8 +360,8 @@ def reactivate(w):
             continue
         probability = reactivation_probability(w, trace_amount(entry))
         rng = deferred_probability.keyed_rng(
-            REACTIVATION_DOMAIN, entry['holder_kind'], entry['holder'],
-            entry.get('period'), w['period'])
+            REACTIVATION_DOMAIN, w.get('seed'), entry['holder_kind'],
+            entry['holder'], entry.get('period'), w['period'])
         if rng.random() >= probability:
             continue
         if entry['kind'] == 'belief_lost':

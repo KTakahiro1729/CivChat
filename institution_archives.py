@@ -65,12 +65,22 @@ def apply_capacity(entry, capacity):
     """Trim one archive record to the capacity (P4, step 2).
 
     The capacity bounds the total rows (history + motions) the
-    recorded archive holds. Excess rows are shed oldest-first:
-    history rows first (they are the bulk narrative), then motion
-    rows. The shed counts stay in the record as a trace
-    ('shed_counts'), so a trimmed archive shows what it dropped;
-    the institution's own append-only state is never touched --
-    the capacity binds the recorded vessel, not the past itself.
+    recorded archive holds. Shedding is by record-kind priority,
+    not by age across kinds: history rows are shed first (oldest
+    first within the kind; they are the bulk narrative), and only
+    the excess remaining after that is shed from the motion rows
+    (also oldest first). (The --history-archive-capacity flag help
+    once described this as simply "oldest shed first", which hid
+    the motions-preserving priority -- review U-60.) The shed
+    counts stay in the record as a trace ('shed_counts'), so a
+    trimmed archive shows what it dropped; the institution's own
+    append-only state is never touched -- the capacity binds the
+    recorded vessel, not the past itself. Shedding is therefore
+    reversible (review U-61): it is an access restriction on the
+    record, and raising or removing the capacity and re-recording
+    restores the rows in full. It is not a loss in the history_loss
+    sense (a lost archive is a trace stub and stays lost until
+    reactivation).
     Returns the (possibly trimmed) entry.
     """
     total = len(entry.get('history', [])) + len(entry.get('motions', []))

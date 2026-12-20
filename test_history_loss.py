@@ -6,6 +6,7 @@ trace), a dissolved institution's archive is lost (a trace stub
 remains and the rebuild respects the loss), and a merged institution
 is a transfer, not a loss. Flag off, nothing changes.
 """
+import math
 import unittest
 
 import extinction as ex
@@ -180,7 +181,10 @@ class ReactivationTests(unittest.TestCase):
         kinds = {(e['kind'], e['holder']) for e in appended}
         self.assertIn(('belief_reactivated', '01'), kinds)
         self.assertIn(('archive_reactivated', 'a'), kinds)
-        self.assertEqual(len(w['beliefs']['01']['hypotheses']), 3)
+        # U-55: the dead bearer's live store is not repopulated; the
+        # hypotheses come back as rediscovered records.
+        self.assertEqual(w['beliefs']['01']['hypotheses'], {})
+        self.assertEqual(len(w['beliefs']['01']['rediscovered']), 3)
         stub = ia.for_institution(w, 'a')
         self.assertNotIn('lost', stub)
         self.assertEqual(len(stub['history']), 2)
@@ -214,6 +218,109 @@ class ReactivationTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ReviewU55ToU61Tests(unittest.TestCase):
+    """Regression tests for review items U-55..U-61 (2026-12-20)."""
+
+    def _rich_world(self):
+        w = synthetic_world()
+        w['beliefs']['01']['hypotheses']['hyp:01:1:1'].update({
+            'origin': 'own_review', 'domain_key': 'd1',
+            'evidence_refs': ['ev:1', 'ev:2'], 'created_season': 3,
+            'adopted_season': 4, 'log_evidence': 1.5})
+        ex.sweep(w)
+        hl.apply(w)
+        return w
+
+    def test_loss_preserves_the_complete_hypothesis_record(self):
+        # U-56: not just id/form/status.
+        w = self._rich_world()
+        lost = next(e for e in w[hl.LOG_KEY]
+                    if e['kind'] == 'belief_lost' and e['holder'] == '01')
+        hyp = next(h for h in lost['hypotheses']
+                   if h['id'] == 'hyp:01:1:1')
+        self.assertEqual(hyp['origin'], 'own_review')
+        self.assertEqual(hyp['domain_key'], 'd1')
+        self.assertEqual(hyp['evidence_refs'], ['ev:1', 'ev:2'])
+        self.assertEqual(hyp['created_season'], 3)
+        self.assertEqual(hyp['adopted_season'], 4)
+        self.assertEqual(hyp['log_evidence'], 1.5)
+
+    def test_reactivation_restores_full_record_as_rediscovered(self):
+        # U-55/U-56/U-57: complete restoration, on the rediscovered
+        # shelf (not the dead bearer's live store), marked, with the
+        # trace and the restored amount stated separately.
+        w = self._rich_world()
+        hl.configure_reactivation(w, scale=0.001)
+        w['period'] = 8
+        appended = hl.reactivate(w)
+        record = next(e for e in appended
+                      if e['kind'] == 'belief_reactivated'
+                      and e['holder'] == '01')
+        self.assertEqual(record['restored_as'], 'rediscovered_record')
+        self.assertEqual(record['trace'], 3)
+        self.assertEqual(record['restored'], 'full')
+        self.assertEqual(w['beliefs']['01']['hypotheses'], {})
+        restored = w['beliefs']['01']['rediscovered']['hyp:01:1:1']
+        self.assertEqual(restored['evidence_refs'], ['ev:1', 'ev:2'])
+        self.assertEqual(restored['created_season'], 3)
+        self.assertTrue(restored['reactivated'])
+        self.assertEqual(restored['reactivated_period'], 8)
+        self.assertNotIn('id', restored)
+
+    def test_reactivation_draws_depend_on_the_world_seed(self):
+        # U-58: same losses, different seeds -> different trials.
+        def run(seed):
+            w = synthetic_world()
+            w['seed'] = seed
+            for n in range(20):
+                holder = f'x{n:02d}'
+                w['actors'][holder] = {'type': 'person', 'alive': False}
+                w['beliefs'][holder] = {'hypotheses': {
+                    f'hyp:{holder}:1:1': {'status': 'held',
+                                          'form': 'f'}}}
+            ex.sweep(w)
+            hl.apply(w)
+            hl.configure_reactivation(w, flat_rate=0.5)
+            w['period'] = 8
+            return {e['holder'] for e in hl.reactivate(w)
+                    if e['kind'] == 'belief_reactivated'}
+        self.assertNotEqual(run(1), run(2))
+
+    def test_flat_rate_can_be_cleared_back_to_trace_dependent(self):
+        # U-59: CLEAR removes the flat rate; the scale then governs.
+        w = swept_world()
+        hl.configure_reactivation(w, scale=2.0, flat_rate=0.25)
+        self.assertEqual(hl.reactivation_probability(w, 5), 0.25)
+        hl.configure_reactivation(w, flat_rate=hl.CLEAR)
+        self.assertNotIn(hl.FLAT_KEY, w)
+        self.assertAlmostEqual(hl.reactivation_probability(w, 5),
+                               1 - math.exp(-5 / 2.0))
+        hl.configure_reactivation(w, scale=hl.CLEAR)
+        self.assertIsNone(hl.reactivation_probability(w, 5))
+
+    def test_capacity_shedding_is_reversible(self):
+        # U-61: capacity binds the record, not the past; removing it
+        # and re-recording restores the shed rows. (Institution 'a'
+        # is dissolved but its archive was not lost in this world:
+        # hl.apply is never called.)
+        w = synthetic_world()
+        ex.sweep(w)
+        hl.configure_capacity(w, 1)
+        ia.record(w)
+        trimmed = ia.for_institution(w, 'a')
+        # U-60: history rows are shed before motion rows.
+        self.assertEqual(len(trimmed['history']), 0)
+        self.assertEqual(len(trimmed['motions']), 1)
+        self.assertEqual(trimmed['shed_counts'],
+                         {'history': 2, 'motions': 0})
+        hl.configure_capacity(w, None)
+        ia.record(w)
+        restored = ia.for_institution(w, 'a')
+        self.assertEqual(len(restored['history']), 2)
+        self.assertEqual(len(restored['motions']), 1)
+        self.assertNotIn('shed_counts', restored)
 
 
 class TransmittedBeliefTest(unittest.TestCase):
