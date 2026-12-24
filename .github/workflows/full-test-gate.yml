@@ -8,8 +8,8 @@
 # Trial basis: on ci-trial-2026-12-16 the CI result matched the local
 # gate on every item (421 tests, 76 modules, OK, skipped=3 at
 # impl-plan-2026-12-16 @ 7035653) and took ~257s against ~1000s
-# locally. No branch protection or required checks are configured;
-# adoption is by procedure, not by repository settings.
+# locally. Branch protection on main requires the Gate check job
+# (configured 2026-12-22); see the repository settings.
 #
 # Optimization (2026-12-16): the suite runs in parallel shards. Each
 # shard job runs run_full_tests.py on an explicit subset of the
@@ -128,7 +128,16 @@ jobs:
           python-version: "3.12"
 
       - name: Install numpy 1.26.4 (same version as the local gate environment)
-        run: pip install "numpy==1.26.4"
+        run: pip install "numpy==1.26.4" "orjson==3.10.15"
+
+      # E-19: build the native RNG and require orjson so the
+      # native/fallback and orjson/stdlib equivalence tests in
+      # test_native_storage actually run on both sides in CI
+      # instead of silently skipping the accelerated side.
+      - name: Build native RNG and verify both accelerated paths load
+        run: |
+          python build_native.py
+          python -c "import native_random, fast_storage; assert native_random.FIRST is not None, 'native RNG not built'; assert fast_storage.orjson is not None, 'orjson not installed'"
 
       - name: Run this shard's modules
         run: python .github/scripts/run_full_tests.py ${{ matrix.modules }}

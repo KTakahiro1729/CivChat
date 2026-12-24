@@ -291,6 +291,8 @@ class ObservationMetricsTests(unittest.TestCase):
 
     def test_funnel_candidate_tracking(self):
         # C7: only id-linked records produce a transition rate.
+        # q3 is still pending with no recorded generation period, so
+        # it is censored (item 33) and the denominator is 2, not 3.
         w = fixture()
         w['responses'] = [dict(period=4, request='q1', status='registered'),
                           dict(period=4, request='missing',
@@ -299,11 +301,108 @@ class ObservationMetricsTests(unittest.TestCase):
         self.assertEqual(tracking['requests_with_id'], 3)
         self.assertEqual(tracking['requests_with_response'], 1)
         self.assertEqual(tracking['responses_linked_to_request'], 1)
+        self.assertEqual(tracking['eligible_requests'], 2)
+        self.assertEqual(tracking['censored_requests'], 1)
         transition = tracking['transitions'][
             'generation_to_formal_validation']
-        self.assertEqual(transition['rate'], round(1 / 3, 6))
+        self.assertEqual(transition['rate'], round(1 / 2, 6))
+        self.assertEqual(transition['denominator'], 2)
         self.assertIsNone(tracking['transitions'][
             'formal_validation_to_adoption']['rate'])
+
+    def test_candidate_tracking_separates_response_validation_pass(self):
+        # Item 31: arrival, validation carried out, and validation
+        # passed are different transitions. A rejected or errored
+        # response is validation carried out but not passed; a
+        # deferred response is arrival only.
+        w = fixture()
+        w['requests'] = [
+            dict(id='q1', status='innovation', period=0),
+            dict(id='q2', status='expired_uninterpreted', period=0),
+            dict(id='q3', status='expired_uninterpreted', period=0),
+            dict(id='q4', status='deferred', period=0),
+            dict(id='q5', status='expired_uninterpreted', period=0),
+        ]
+        w['responses'] = [
+            dict(period=1, request='q1', status='registered'),
+            dict(period=1, request='q2', status='rejected'),
+            dict(period=1, request='q3', status='error'),
+            dict(period=1, request='q4', status='deferred'),
+        ]
+        tracking = om.snapshot(w)['funnel']['candidate_tracking']
+        self.assertEqual(tracking['requests_with_response'], 4)
+        self.assertEqual(tracking['requests_with_validation'], 3)
+        self.assertEqual(tracking['requests_with_validation_passed'], 1)
+        transitions = tracking['transitions']
+        self.assertEqual(transitions['generation_to_response']['rate'],
+                         round(4 / 5, 6))
+        self.assertEqual(
+            transitions['generation_to_formal_validation']['rate'],
+            round(3 / 5, 6))
+        self.assertEqual(
+            transitions['generation_to_formal_validation_passed']['rate'],
+            round(1 / 5, 6))
+
+    def test_candidate_tracking_no_response_ids_is_not_a_zero_rate(self):
+        # Item 32: responses that record no request id at all make
+        # the pair unfollowable, not a linked rate of zero. The id
+        # recording rates of the two sides are reported separately.
+        w = fixture()
+        w['responses'] = [dict(period=4, status='registered'),
+                          dict(period=4, status='held')]
+        tracking = om.snapshot(w)['funnel']['candidate_tracking']
+        self.assertEqual(tracking['request_id_coverage'], 1.0)
+        self.assertEqual(tracking['response_id_coverage'], 0.0)
+        self.assertEqual(tracking['responses_with_request_ref'], 0)
+        transition = tracking['transitions'][
+            'generation_to_formal_validation']
+        self.assertEqual(transition['coverage'], 'not_recorded')
+        self.assertIsNone(transition['rate'])
+        # Only some responses recording an id is partial coverage:
+        # the rate is computed from the linked ones and says so.
+        w['responses'] = [dict(period=4, request='q1',
+                               status='registered'),
+                          dict(period=4, status='held')]
+        tracking = om.snapshot(w)['funnel']['candidate_tracking']
+        transition = tracking['transitions'][
+            'generation_to_formal_validation']
+        self.assertEqual(transition['coverage'], 'partial')
+        self.assertEqual(tracking['response_id_coverage'], 0.5)
+        self.assertIsNotNone(transition['rate'])
+
+    def test_candidate_tracking_censors_requests_inside_window(self):
+        # Item 33: a still-pending request generated just before the
+        # observation point has not had its tracking window yet, so
+        # it is censored instead of lowering the rate. The same
+        # handling with an older generation period stays in the
+        # denominator, and a recent request that did get a response
+        # is followed up regardless of its age.
+        w = fixture()
+        w['requests'] = [
+            dict(id='old', status='pending', period=0),
+            dict(id='new', status='pending', period=4),
+        ]
+        w['responses'] = []
+        tracking = om.snapshot(w)['funnel']['candidate_tracking']
+        self.assertEqual(tracking['eligible_requests'], 1)
+        self.assertEqual(tracking['censored_requests'], 1)
+        transition = tracking['transitions']['generation_to_response']
+        self.assertEqual(transition['denominator'], 1)
+        self.assertEqual(transition['rate'], 0.0)
+        w['requests'][1]['period'] = 0
+        tracking = om.snapshot(w)['funnel']['candidate_tracking']
+        self.assertEqual(tracking['censored_requests'], 0)
+        self.assertEqual(tracking['transitions']
+                         ['generation_to_response']['denominator'], 2)
+        w = fixture()
+        w['requests'] = [dict(id='new', status='pending', period=4)]
+        w['responses'] = [dict(period=4, request='new',
+                               status='registered')]
+        tracking = om.snapshot(w)['funnel']['candidate_tracking']
+        self.assertEqual(tracking['censored_requests'], 0)
+        self.assertEqual(tracking['transitions']
+                         ['generation_to_formal_validation_passed']
+                         ['rate'], 1.0)
 
     def test_experiment_conditions_top_level_and_rng_content(self):
         # C8: top-level condition keys are collected, and the rng

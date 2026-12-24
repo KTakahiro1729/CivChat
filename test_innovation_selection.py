@@ -70,6 +70,14 @@ class Selection(unittest.TestCase):
               dict(no_idea='none')]
         with self.assertRaises(ValueError):s.validate_candidates(rows)
 
+    def test_operator_difference_is_not_a_duplicate(self):
+        # Review 41: symbols carry meaning. 'A+B' and 'A-B' differ
+        # only in an operator and are distinct candidates.
+        rows=[dict(name='x',idea='A+B',circumstances='c1'),
+              dict(name='y',idea='A-B',circumstances='c2'),
+              dict(no_idea='none')]
+        s.validate_candidates(rows)
+
     def test_randomness_is_uniform_draw_rate_not_deviation_rate(self):
         # E8: randomness=50 means a uniform draw over all candidates half
         # the time, so a non-preferred candidate is picked about

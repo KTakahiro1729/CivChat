@@ -1,6 +1,14 @@
 """Concrete reusable implementation mechanisms for individually authored ideas.
 Every rule carries a separately selected specification and is activated by real
-time, affordability, choice and skill. No generated text is executed."""
+time, affordability, choice and skill. No generated text is executed.
+
+Declared randomness design: run() draws one RNG stream per
+innovation and period and shares it across joining, practice
+selection, skill checks and trades. The stream is separate from
+daily-life randomness and fully reproducible, but it is not
+split by purpose: adding or removing a joining candidate shifts
+the values later skill checks see. Treatment comparisons must
+not assume per-purpose common random numbers inside a run."""
 import hashlib
 import mining_lab as ml, reforms as rf, institutions as inst
 import sf_mode
@@ -31,7 +39,8 @@ def run(w,p,rec,state,api,actor,s):
         # birth order): order candidates by a replayable hash of the
         # innovation, period and candidate instead of sorting by ID (E4).
         # This consumes no draws from the shared innovation stream.
-        candidates=sorted({j for i in members for j in w['neighbors'].get(i,[]) if j not in members and api.live(people[j]) and people[j]['location']==people[i]['location'] and (s.get('cross',False) or rf.scope(people[j])==rf.scope(people[i]))},
+        member_set=set(members)
+        candidates=sorted({j for i in members for j in w['neighbors'].get(i,[]) if j not in member_set and api.live(people[j]) and people[j]['location']==people[i]['location'] and (s.get('cross',False) or rf.scope(people[j])==rf.scope(people[i]))},
                           key=lambda j:hashlib.sha256(f'innovation-diffusion:{rid}:{period}:{j}'.encode()).hexdigest())
         for j in candidates[:12]:
             trust=max((w['ties'].get(j+':'+i,{}).get('trust',0) for i in members),default=0)
@@ -55,10 +64,14 @@ def run(w,p,rec,state,api,actor,s):
         b['hours']-=h;state['attempts']=state.get('attempts',0)+1
         skill=s.get('skill',api.LIB.get(act,(0,0,0,'work'))[3]);prob=.28+.6*b['skills'].get(skill,.5)
         success=r.random()<prob
-        state['failures']=state.get('failures',0)+int(not success)
         state['last_period']=period+1
-        api.log(w,'innovation_attempt',actor=j,innovation=rid,success=success)
         if not success:
+            # One definition of success for the event and the counters
+            # (review 38/154): success means the implementation
+            # actually produced its effect. A failed skill check is
+            # logged with success=False, exactly as it is counted.
+            state['failures']=state.get('failures',0)+1
+            api.log(w,'innovation_attempt',actor=j,innovation=rid,success=False)
             b['preferences'][act]=api.clamp(pref-.004);continue
         # A passed skill check is not yet a success: successes (and the
         # knowledge / last_success records) are only updated at the end of
@@ -68,7 +81,15 @@ def run(w,p,rec,state,api,actor,s):
         if mode=='lab':
             op=dict(op='lab_protocol',family=s['family'],lead=s['lead'],chars=s['chars'],repeats=s['repeats'])
             try:ml.validate_protocol(w,j,op)
-            except ValueError:state['blocked']=state.get('blocked',0)+1;continue
+            except ValueError:
+                # Blocked is a detail of unrealized, not a fourth
+                # bucket: attempts must equal successes + failures +
+                # unrealized (review 39), so a validation-blocked
+                # attempt is counted as unrealized (and as blocked).
+                state['blocked']=state.get('blocked',0)+1
+                state['unrealized']=state.get('unrealized',0)+1
+                api.log(w,'innovation_attempt',actor=j,innovation=rid,success=False)
+                continue
             w.setdefault('mining_protocols',{})[rid]={**op,'origin':j,'name':rec['name']}
             api.log(w,'mining_protocol_registered',actor=j,protocol=rid);state['established']=True;implemented=True
         elif mode=='group':
@@ -86,9 +107,11 @@ def run(w,p,rec,state,api,actor,s):
                 if s.get('sell'):
                     peers=[x for x in w['neighbors'].get(j,[]) if api.live(people[x]) and people[x]['location']==b['location']]
                     if peers and api.sell(w,j,r.choice(peers),r,only=[oid]):state['sales']=state.get('sales',0)+1
-            # Already owning the object also counts: the mechanism is in
-            # the practitioner's hands either way.
-            implemented=True
+                implemented=True
+            # Already owning the object does NOT count (review
+            # 40/162): holding an existing object produced nothing in
+            # this attempt, so it falls through as unrealized instead
+            # of inflating the success count on every skill pass.
         elif mode in ('loan','credit_sale'):
             import contracts
             goods=[oid for oid in b['known_objects'] if w['objects'][oid]['owner']==j and w['objects'][oid]['units']>0 and (mode!='loan' or w['objects'][oid]['kind']=='equipment')]
@@ -122,3 +145,6 @@ def run(w,p,rec,state,api,actor,s):
             # nothing (no goods or peers, a refused contract, a failed
             # transfer or sale): counted separately, never as a success.
             state['unrealized']=state.get('unrealized',0)+1
+        # The attempt event is logged only now, with the same
+        # definition the counters use: success == implemented.
+        api.log(w,'innovation_attempt',actor=j,innovation=rid,success=implemented)

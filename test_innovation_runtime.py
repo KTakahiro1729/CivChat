@@ -123,6 +123,42 @@ class SuccessCounting(unittest.TestCase):
         self.assertIn('thing', w['actors']['m0']['knowledge'])
         self.assertEqual(state['last_success'], 1)
 
+    def test_attempt_event_uses_implemented_definition(self):
+        # Review 38/154: the event's success flag is the implemented
+        # outcome, not the raw skill check.
+        w = world(['m0'])
+        state = {}
+        api = self.run_one(w, state, dict(mode='loan', activity='work',
+                                          hours=1, cents=0))
+        attempts = [kw for kind, kw in api.logs
+                    if kind == 'innovation_attempt']
+        self.assertEqual(attempts, [{'actor': 'm0', 'innovation': 'inno1',
+                                     'success': False}])
+        w = world(['m0'])
+        state = {}
+        api = self.run_one(w, state, dict(mode='habit', activity='work',
+                                          hours=1, cents=0))
+        attempts = [kw for kind, kw in api.logs
+                    if kind == 'innovation_attempt']
+        self.assertEqual(attempts[0]['success'], True)
+
+    def test_breakdown_is_exhaustive(self):
+        # Review 39: successes + failures + unrealized == attempts,
+        # including an already-owned tool (review 40/162).
+        w = world(['m0'])
+        state = {}
+        spec = dict(mode='tool', activity='work', hours=1, cents=0)
+        self.run_one(w, state, spec)
+        self.assertEqual(state['successes'], 1)
+        self.run_one(w, state, spec)
+        self.assertEqual(state['attempts'], 2)
+        self.assertEqual(state['successes'], 1)
+        self.assertEqual(state['unrealized'], 1)
+        self.assertEqual(state['attempts'],
+                         state.get('successes', 0)
+                         + state.get('failures', 0)
+                         + state.get('unrealized', 0))
+
     def test_unrealized_innovation_does_not_diffuse(self):
         w = world(['m0', 'x1'])
         w['neighbors']['m0'] = ['x1']

@@ -70,6 +70,20 @@ class ReasonSensitivity(unittest.TestCase):
                          {key: dict(total=1, flipped=count)
                           for key, count in expected_flips.items()})
 
+    def test_loosening_variations_not_assessable_on_positive_only_evidence(self):
+        # F-06: flipped=0 for loosening variations is structural when
+        # every stored decision is True; it must not read as robust.
+        world = dict(institutions=dict(a=dict(close_evidence=self.dissolution),
+                                       b=dict(close_evidence=self.merge)))
+        report = sensitivity.analyze(sensitivity.collect_evidence(world))
+        self.assertTrue(report['evidence_scope']['positive_only'])
+        for key in sensitivity.LOOSENING_VARIATIONS:
+            self.assertEqual(report['variation_verdicts'][key],
+                             'not_assessable_positive_only_evidence', key)
+        self.assertEqual(
+            report['variation_verdicts']['inactive_members:threshold_contributors=1'],
+            'sensitive')
+
     def test_unknown_rule(self):
         with self.assertRaises(ValueError):
             sensitivity.rejudge(dict(rule='unknown'))

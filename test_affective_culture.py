@@ -48,6 +48,15 @@ class Culture(unittest.TestCase):
         w=world();ac.configure(w,{'emotion':1.,'norm':0.})
         a=row(2,'好奇心');a['context']['awareness']='unverified';ingest(w,a)
         self.assertFalse(w['affective_culture']['definitions'])
+    def test_concept_identity_uses_draw_key_not_event_sequence(self):
+        # C-13: the concept id and the draws are keyed by the row's
+        # stable draw_key, so an unrelated flag shifting the event
+        # sequence (and thus row['id']) does not change them.
+        def run(row_id):
+            w=world();ac.configure(w,{'emotion':1.,'norm':0.})
+            a=row(2,'好奇心');a['id']=row_id;a['draw_key']='stable-key'
+            ingest(w,a);return a['concept_id']
+        self.assertEqual(run('A2:a'),run('A99:a'))
     def test_forget_keeps_definitions(self):
         w=world();ac.configure(w,{'emotion':1.,'norm':0.})
         a=row(2,'好奇心');ingest(w,a);cid=a['concept_id']

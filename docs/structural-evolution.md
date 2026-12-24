@@ -68,7 +68,7 @@ rules. The feature uses no additional LLM calls, and can run in either phase.
   evidence remains unresolved. This is still a numeric practice combination,
   not semantic moral reasoning.
 - The default active composite budget is 512, configurable with the existing
-  `CIVCHAT_NORM_COMPOSITE_CAP` environment variable (0 disables the cap).
+  a fixed cap of 512 in `ordinary_innovation.combine_norms` (no cap when structural evolution is off). It is not configurable by environment variable: `CIVCHAT_NORM_COMPOSITE_CAP` is not read by any code (D-05).
   At most one eviction per season; historical definitions are retained in
   `ordinary_norm_archive` to keep parent links interpretable. This bounds
   live computation but does not bound all archived history.

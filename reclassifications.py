@@ -36,7 +36,9 @@ def append(w, *, change, basis=None, source):
     entry = dict(period=w['period'], change=deepcopy(change),
                  basis=deepcopy(basis), source=source)
     w.setdefault('reclassification_log', []).append(entry)
-    return entry
+    # Return a copy, like the readers do: handing out the stored dict
+    # itself would let a caller rewrite the recorded history (U-43).
+    return deepcopy(entry)
 
 
 def entries(w):

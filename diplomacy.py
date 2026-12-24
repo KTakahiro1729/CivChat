@@ -1,5 +1,9 @@
 """Negotiated diplomacy: persistent bilateral demands and enforceable food contracts."""
 VERSION=1
+# Price of one unit of food in a diplomatic purchase, in cents. The
+# acceptance check (decide) and the payment (deliver) must use the
+# same unit price.
+FOOD_CENTS_PER_UNIT=100
 
 def active(w):return w.get('diplomacy',{}).get('version')==VERSION
 
@@ -54,7 +58,7 @@ def decide(w,api,k,rel,observed,transition):
             stock=food(w,dst)
             # Current observed surplus before storage losses; no claim about next harvest.
             surplus=max(0,stock.get('closing',0)+stock.get('loss',0))
-            quantity=min(pending['quantity'],surplus,api.amount(w,GOVERNMENTS[src])//100)
+            quantity=min(pending['quantity'],surplus,api.amount(w,GOVERNMENTS[src])//FOOD_CENTS_PER_UNIT)
             if quantity>0 and rel['state']!='war' and factor(w,src,dst)==1.:
                 treaty=dict(id=pending['id'],buyer=src,seller=dst,quantity=quantity,until=p+4,delivered=0,missed=0)
                 row['treaty']=treaty;row['rejections']=max(0,row['rejections']-1)
@@ -115,6 +119,59 @@ def capacity(w,routes,region):
 def domestic_food_request(m,weight):
     return round(m.get('household_spent',0)*weight/max(.01,m['price']*m['industries']['food']['price']))
 
+def _reflect_delivery_in_market(w,region,delta_balance,delta_exports,delta_imports):
+    """Reflect one realized diplomatic delivery in the market account.
+
+    society.clear formed this period's market balance, exports /
+    imports and price from the planned volumes of the ordinary trade
+    routes only; diplomatic deliveries are decided afterwards, in
+    real_economy.clear, so without this step they never reach the
+    market account or the price at all (review findings 100/101), and
+    the market's exports / imports stay at the planned values
+    (finding 102, for the diplomatic part).
+
+    The price is recomputed from the pre-trade basis society.clear
+    recorded (price_pre_trade and the sector prices / basket saved
+    alongside it), exactly as real_economy.clear's realized-trade
+    correction does, so the two never double-count: when that
+    correction later runs it restores the same basis and recomputes
+    the balance from the pre-trade value and the realized totals,
+    which include this delivery (its flow carries volume == realized).
+    When the correction does not run -- because the ordinary routes
+    realized exactly as planned -- the adjustment made here is the
+    final one, so the delivery reaches the price either way.
+    """
+    import copy
+
+    import society
+    m=w['markets'].get(region)
+    if m is None:return
+    m['exports']=m.get('exports',0)+delta_exports
+    m['imports']=m.get('imports',0)+delta_imports
+    snap=None
+    if w.get('market_history'):
+        snap=w['market_history'][-1].get(region)
+    if 'balance' in m:
+        m['balance']+=delta_balance
+    if snap is not None:
+        if 'exports' in snap:snap['exports']=m['exports']
+        if 'imports' in snap:snap['imports']=m['imports']
+        if 'balance' in m and 'balance' in snap:snap['balance']=m['balance']
+    if 'balance' not in m or 'price_pre_trade' not in m or 'balance_pre_trade' not in m:
+        return
+    for row_k,row in m['industries'].items():
+        if row_k in m.get('sector_prices_pre_trade',{}):
+            row['price']=m['sector_prices_pre_trade'][row_k]
+    if 'basket_pre_trade' in m:m['basket']=m['basket_pre_trade']
+    m['price']=m['price_pre_trade']
+    society.apply_price(w,region,m)
+    if snap is not None:
+        snap['balance']=m['balance']
+        snap['sales']=m['sales']
+        snap['price']=m['price']
+        snap['basket']=m['basket']
+        snap['industries']=copy.deepcopy(m['industries'])
+
 def deliver(w,api,rows,capacity,food_weight):
     """Prioritize commitments within real route capacity, stock, and treasury."""
     from political_history import GOVERNMENTS
@@ -126,15 +183,17 @@ def deliver(w,api,rows,capacity,food_weight):
         a,b=rows[seller]['food'],rows[buyer]['food']
         reserve=domestic_food_request(w['markets'][seller],food_weight)
         cash=api.amount(w,GOVERNMENTS[buyer])
-        quantity=min(t['quantity'],max(0,a['available']-reserve),capacity.get(k,0),cash)
+        quantity=min(t['quantity'],max(0,a['available']-reserve),capacity.get(k,0),cash//FOOD_CENTS_PER_UNIT)
         if w['political_history']['relations'][k]['state']=='war' or factor(w,seller,buyer)<1.:quantity=0
-        if quantity and api.pay(w,GOVERNMENTS[buyer],GOVERNMENTS[seller],quantity,'外交食料購入'):
+        if quantity and api.pay(w,GOVERNMENTS[buyer],GOVERNMENTS[seller],quantity*FOOD_CENTS_PER_UNIT,'外交食料購入'):
             a['available']-=quantity;a['exports']+=quantity;b['available']+=quantity;b['imports']+=quantity
             capacity[k]-=quantity;t['delivered']+=quantity
             flows.append(dict(origin=seller,destination=buyer,volume=quantity,realized=quantity,agreement=t['id'],commodity='food'))
+            _reflect_delivery_in_market(w,seller,-quantity,quantity,0)
+            _reflect_delivery_in_market(w,buyer,quantity,0,quantity)
         else:quantity=0
         if quantity<t['quantity']:t['missed']+=1
-        emit(w,api,'delivery',k,agreement=t['id'],seller=seller,buyer=buyer,promised=t['quantity'],delivered=quantity,cents=quantity)
+        emit(w,api,'delivery',k,agreement=t['id'],seller=seller,buyer=buyer,promised=t['quantity'],delivered=quantity,cents=quantity*FOOD_CENTS_PER_UNIT)
     return flows
 
 def audit(w):

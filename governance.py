@@ -1,4 +1,5 @@
 """Collective decisions and institutional life cycles. Funds never vanish."""
+import money_units
 import decision_records
 import governance_boundary as gb
 import history_base
@@ -95,6 +96,26 @@ def _procedure_threshold(w,g,period,cfg):
             return proc['vote_threshold']
     return cfg['vote_threshold']
 
+def _policy_signature(w,g,period):
+    """Settings as they actually govern `g` at `period`, for the
+    rival-duplicate comparison in evolve().
+
+    Finding 95: comparing the raw cfg dict alone treats two
+    institutions as policy-identical when their cfg matches but an
+    in-force procedure version gives one of them a different vote
+    threshold (or review cooldown). The signature therefore
+    replaces cfg's vote_threshold with the threshold in force and
+    carries the version's review cooldown (None when no version
+    governs)."""
+    sig=dict(settings(g))
+    sig['vote_threshold']=_procedure_threshold(w,g,period,sig)
+    sig['review_cooldown']=None
+    if procedure_versions.enabled(w):
+        proc=procedure_versions.effective_procedure(w,g,period)
+        if proc['source']!='default':
+            sig['review_cooldown']=proc.get('review_cooldown')
+    return sig
+
 def vote(w,api,rid,g):
     cfg=settings(g);p=w['period']+1
     members=[k for k in g['members'] if api.live(w['actors'][k])]
@@ -106,12 +127,23 @@ def vote(w,api,rid,g):
     # exactly the pre-T3 behaviour.
     boundary=gb.enabled(w)
     deferred=[]
+    pending_records=[]
+    # Finding 15 (governance side): the threshold a passed
+    # vote_threshold motion replaces, tracked across this round
+    # because boundary application defers the cfg write.
+    threshold_before=None
     for motion_index,m in enumerate(g.get('motions',[])):
         if m['status']!='pending' or m['period']>=p:continue
         f,v=m['field'],m['value']
-        if not valid(w,g,f,v):m['status']='invalidated';continue
-        if f=='vote_threshold' and procedure_versions.enabled(w) \
-                and procedure_versions.effective_procedure(w,g,m['period'])['source']!='default':
+        if not valid(w,g,f,v):
+            # Finding 150: an invalidation records why and when, so
+            # it can be told apart from a vote rejection afterwards.
+            m['status']='invalidated';m['resolved']=p
+            m['invalid_reason']='invalid_value';continue
+        proc=None
+        if f=='vote_threshold' and procedure_versions.enabled(w):
+            proc=procedure_versions.effective_procedure(w,g,m['period'])
+        if proc is not None and proc['source']!='default':
             # N12 (external review 2026-12-20, finding 5): while a
             # procedure version is in force for this institution,
             # judgments read the version's threshold, never cfg, so a
@@ -120,7 +152,12 @@ def vote(w,api,rid,g):
             # would claim an effect it does not have. Such motions
             # are invalid while a version governs; the threshold is
             # changed by adopting a new procedure version instead.
-            m['status']='invalidated';continue
+            # Finding 150: the reason, the resolution period and the
+            # governing procedure stay on the motion.
+            m['status']='invalidated';m['resolved']=p
+            m['invalid_reason']='procedure_version_in_force'
+            m['invalid_procedure']=dict(source=proc['source'],vote_threshold=proc['vote_threshold'])
+            continue
         # A-2 (P3): precedent correction from the institution's own
         # archive. Pure and deterministic -- no rng. When the precedent
         # flag is off the archive is not read at all and adj stays 0.
@@ -146,7 +183,7 @@ def vote(w,api,rid,g):
             if f=='dues':
                 if v>g['dues']:score=.22+.35*pref+(.18 if g['history'][-1: ] and g['history'][-1]['distributed'] else 0)
                 else:score=.68
-                if api.amount(w,k)<v+round(a['finances']['annual_expenses']*25*.25):score=.06
+                if api.amount(w,k)<v+money_units.expense_reserve_cents(a['finances']['annual_expenses']):score=.06
             elif f=='join_trust':score=.55+(a.get('solidarity',.5)-.5)*(.6 if v<cfg[f] else -.6)
             elif f=='mandate':score=.5+.65*(preference(a,v,None)-pref)
             elif f=='practice':score=.5+.65*(preference(a,g['kind'],v)-pref)
@@ -158,17 +195,44 @@ def vote(w,api,rid,g):
                 # neutral P6a score is its no-belief fallback.
                 score=stances.vote_score(w,g,k,a,v)
             score+=adj
-            r=api.rng(w,f'governance-vote:{rid}:{p}:{k}:{f}:{v}')
+            # Finding 151: for a stance motion the key carries the
+            # semantic value (evidence list removed, see
+            # stance_proposals.semantic_value), so changing only the
+            # attached evidence does not move the vote's random
+            # stream. Values without an evidence list keep exactly
+            # the key they had before.
+            key_value=stance_proposals.semantic_value(v) if f=='stance' else v
+            r=api.rng(w,f'governance-vote:{rid}:{p}:{k}:{f}:{key_value}')
             votes.append(r.random()<max(0,min(1,score)))
         yes=sum(votes);passed,threshold=_judge_motion(w,g,m,cfg,yes,len(members))
         m.update(status='passed' if passed else 'rejected',yes=yes,no=len(members)-yes,resolved=p)
+        if passed and f=='vote_threshold' and procedure_versions.enabled(w):
+            # Record the replaced value on the motion itself, so
+            # procedure_versions can re-judge periods before the
+            # first threshold snapshot without reading current cfg.
+            m['previous_value']=cfg['vote_threshold'] if threshold_before is None else threshold_before
+            threshold_before=v
+        # B-2: symmetric per-party record of this decision. The record
+        # is written only after the outcome of execution is known, so
+        # its execution field separates passing from being applied
+        # (U-37). Recording only -- no rng, no log, nothing reads it
+        # back here.
+        record_args=None
         if history_base.enabled(w):
-            # B-2: symmetric per-party record of this decision. Recording
-            # only -- no rng, no log, nothing reads it back here.
-            decision_records.record_vote(w,rid,history_base.motion_id(rid,motion_index),m,members,votes,passed,p)
+            record_args=(rid,history_base.motion_id(rid,motion_index),
+                         m,members,votes,passed,p)
         if passed:
-            if boundary:deferred.append((f,v,threshold))
-            else:_apply_change(w,g,cfg,f,v,threshold)
+            if boundary:
+                deferred.append((f,v,threshold))
+                pending_records.append(record_args)
+            else:
+                _apply_change(w,g,cfg,f,v,threshold)
+                if record_args:
+                    decision_records.record_vote(
+                        w,*record_args,execution='applied')
+        elif record_args:
+            decision_records.record_vote(
+                w,*record_args,execution='rejected')
         api.log(w,'institution_vote',institution=rid,field=f,value=v,yes=yes,no=len(members)-yes,passed=passed)
     if boundary:
         # The boundary machinery's contract is (field, value) pairs;
@@ -178,12 +242,18 @@ def vote(w,api,rid,g):
         thresholds=iter(t for _f,_v,t in deferred)
         gb.apply_at_boundary(g,cfg,[(f,v) for f,v,_t in deferred],p,
                              lambda g_,cfg_,f_,v_:_apply_change(w,g_,cfg_,f_,v_,next(thresholds)))
+        # The deferred changes are now applied; only here do their
+        # decision records get written, marked as applied (U-37).
+        for record_args in pending_records:
+            if record_args:
+                decision_records.record_vote(
+                    w,*record_args,execution='applied')
 
 def close(w,api,rid,g,reason,recipient=None):
     if g.get('status','active')!='active':return
     amount=api.amount(w,g['account'])
     if recipient:
-        if amount:assert api.pay(w,g['account'],recipient,amount,'制度統合清算')
+        if amount and not api.pay(w,g['account'],recipient,amount,'制度統合清算'):raise AssertionError('institution merge settlement failed')
     else:
         members=sorted(k for k in set(g['members'])|set(g.get('contributions',{})) if api.live(w['actors'][k]))
         # Actual contributors are the preferred residual owners.
@@ -192,15 +262,48 @@ def close(w,api,rid,g,reason,recipient=None):
         if weights:
             from real_economy import distribute
             for k,n in distribute(amount,weights).items():
-                if n:assert api.pay(w,g['account'],k,n,'制度解散清算')
-        elif amount:assert api.pay(w,g['account'],api.BG,amount,'残余受領者なしの制度清算')
+                if n and not api.pay(w,g['account'],k,n,'制度解散清算'):raise AssertionError('institution dissolution settlement failed')
+        elif amount and not api.pay(w,g['account'],api.BG,amount,'残余受領者なしの制度清算'):raise AssertionError('institution residual settlement failed')
     g.update(status='merged' if recipient else 'dissolved',closed=w['period']+1,close_reason=reason)
     api.log(w,'institution_'+g['status'],institution=rid,reason=reason,cents=amount)
+
+def _procedure_in_force(w,g,period):
+    """True when a procedure version governs `g` at `period`
+    (the N12 connection in _judge_motion), so an ordinary
+    vote_threshold motion would be invalidated at the vote."""
+    return procedure_versions.enabled(w) \
+        and procedure_versions.effective_procedure(w,g,period)['source']!='default'
+
+def _stance_segment(w,api,rid,g,members,leader,p,r):
+    # Stance adoption segment (stance_proposals unit, 2026-12-20):
+    # a dedicated segment, with its own cooldown and probability,
+    # so adoption proposals are not crowded out by the ordinary
+    # lottery. The candidates are built by stance_proposals.candidates
+    # (pure reads); the motion itself is an ordinary propose() and
+    # the vote decides. Flag off: the segment does not run at all --
+    # candidates() is not called, no rng is drawn and the
+    # last_stance_proposal key is never made.
+    if stance_proposals.enabled(w) \
+            and p-g.get('last_stance_proposal',-99)>=stance_proposals.COOLDOWN:
+        cands=stance_proposals.candidates(w,g,rid,members,actor=leader)
+        if cands and r.random()<stance_proposals.PROBABILITY:
+            value,origin,refs=cands[0]
+            if propose(w,api,leader,rid,'stance',value,origin,refs=refs):
+                g['last_stance_proposal']=p
 
 def endogenous_motion(w,api,rid,g,members,r):
     """A single evidence-driven motion per group after a cooldown."""
     p=w['period']+1
-    if p-g.get('last_structural_motion',-99)<4:return
+    if p-g.get('last_structural_motion',-99)<4:
+        # Finding 147: the ordinary pool's cooldown does not govern
+        # the stance segment. The segment runs on its own cooldown
+        # even while the ordinary pool is silent; the leader draw
+        # below happens only when the segment could actually run,
+        # and with the stance-proposals flag off nothing is drawn.
+        if members and stance_proposals.enabled(w) \
+                and p-g.get('last_stance_proposal',-99)>=stance_proposals.COOLDOWN:
+            _stance_segment(w,api,rid,g,members,r.choice(members),p,r)
+        return
     history=g['history'][-3:]
     if not history:return
     cfg=settings(g);last=history[-1];leader=r.choice(members);a=w['actors'][leader]
@@ -231,32 +334,23 @@ def endogenous_motion(w,api,rid,g,members,r):
     recent_base=len(g.get('motions',[]))-len(recent)
     blocked=[history_base.motion_ref(history_base.motion_id(rid,recent_base+i))
              for i,m in enumerate(recent) if m['status']=='rejected' and m.get('yes',0)>m.get('no',0)]
-    if blocked and cfg['vote_threshold']>.5:
+    # Finding 149: while a procedure version governs this
+    # institution, an ordinary vote_threshold motion is invalidated
+    # at the vote, so the endogenous pool does not generate one;
+    # the threshold is changed by adopting a new procedure version.
+    proc_in_force=_procedure_in_force(w,g,p)
+    if blocked and cfg['vote_threshold']>.5 and not proc_in_force:
         proposals.append(('vote_threshold',round(max(.5,cfg['vote_threshold']-.05),2),'blocked_majority',blocked))
     contested=[history_base.motion_ref(history_base.motion_id(rid,recent_base+i))
                for i,m in enumerate(recent) if m['status']=='passed' and m.get('no',0)>=.35*(m.get('yes',0)+m.get('no',0))]
-    if len(contested)>=2 and cfg['vote_threshold']<.8:
+    if len(contested)>=2 and cfg['vote_threshold']<.8 and not proc_in_force:
         proposals.append(('vote_threshold',round(min(.8,cfg['vote_threshold']+.05),2),'contested_decisions',contested))
     # Avoid repeated votes on a failed motion, but permit later reconsideration.
     proposals=[(f,v,why,refs) for f,v,why,refs in proposals if not any(m['field']==f and p-m['period']<8 for m in recent)]
     if proposals and r.random()<.6:
         f,v,why,refs=r.choice(proposals)
         if propose(w,api,leader,rid,f,v,'ordinary:'+why,refs=refs):g['last_structural_motion']=p
-    # Stance adoption segment (stance_proposals unit, 2026-12-20):
-    # a dedicated segment after the ordinary pool, with its own
-    # cooldown and probability, so adoption proposals are not
-    # crowded out by the ordinary lottery. The candidates are built
-    # by stance_proposals.candidates (pure reads); the motion itself
-    # is an ordinary propose() and the vote decides. Flag off: the
-    # segment does not run at all -- candidates() is not called, no
-    # rng is drawn and the last_stance_proposal key is never made.
-    if stance_proposals.enabled(w) \
-            and p-g.get('last_stance_proposal',-99)>=stance_proposals.COOLDOWN:
-        cands=stance_proposals.candidates(w,g,rid,members,actor=leader)
-        if cands and r.random()<stance_proposals.PROBABILITY:
-            value,origin,refs=cands[0]
-            if propose(w,api,leader,rid,'stance',value,origin,refs=refs):
-                g['last_stance_proposal']=p
+    _stance_segment(w,api,rid,g,members,leader,p,r)
 
 def judge_dissolution(evidence):
     window=evidence['window']
@@ -315,7 +409,7 @@ def evolve(w,api):
                     g['members']=rest
                     contrib=g.get('contributions',{});new['contributions']={k:contrib.pop(k) for k in dissent if k in contrib}
                     n=api.amount(w,g['account'])*len(dissent)//len(members)
-                    if n:assert api.pay(w,g['account'],new['account'],n,'制度分裂の持分')
+                    if n and not api.pay(w,g['account'],new['account'],n,'制度分裂の持分'):raise AssertionError('institution split share payment failed')
                     api.log(w,'institution_split',institution=rid,child=child,members=len(dissent),cents=n)
     # Existing comparable groups may combine with revealed common membership,
     # only if both memberships approve. Restrict comparison to local kind.
@@ -335,7 +429,7 @@ def evolve(w,api):
                 policy_equal=None
                 if se.enabled(w) and (a.get('alternative_of')==y or b.get('alternative_of')==x):
                     # A rival with a different price/policy is not automatically a duplicate.
-                    if a['dues']!=b['dues'] or settings(a)!=settings(b):continue
+                    if a['dues']!=b['dues'] or _policy_signature(w,a,p)!=_policy_signature(w,b,p):continue
                     policy_equal=True
                 aa=member_sets[x];bb=member_sets[y];common=aa&bb
                 common_min,overlap_threshold=2,.6
@@ -357,13 +451,15 @@ def evolve(w,api):
                 if not passed:continue
                 passed,yes_b,threshold_b=yes(b,a)
                 if not passed:continue
+                # The evidence is recorded on b (the institution being
+                # closed into x), so self is b/y and other is a/x.
                 b['close_evidence']=dict(
-                    rule='overlap',period=p,other=y,members_self=len(aa),members_other=len(bb),
+                    rule='overlap',period=p,other=x,members_self=len(bb),members_other=len(aa),
                     common=len(common),common_min=common_min,overlap_ratio=ratio,
                     overlap_threshold=overlap_threshold,policy_equal=policy_equal,
-                    dues_self=a['dues'],dues_other=b['dues'],
-                    votes=[dict(yes=yes_a,total=len(aa),threshold=threshold_a),
-                           dict(yes=yes_b,total=len(bb),threshold=threshold_b)],decision=True)
+                    dues_self=b['dues'],dues_other=a['dues'],
+                    votes=[dict(yes=yes_b,total=len(bb),threshold=threshold_b),
+                           dict(yes=yes_a,total=len(aa),threshold=threshold_a)],decision=True)
                 member_sets[x]=aa|bb
                 a['members']=sorted(member_sets[x])
                 for k,n in b.get('contributions',{}).items():a.setdefault('contributions',{})[k]=a.setdefault('contributions',{}).get(k,0)+n

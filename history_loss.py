@@ -57,7 +57,12 @@ reactivation.
 
 Step 3 (trace-dependent reactivation): a lost entry can be
 reactivated -- the belief hypotheses recorded in the loss entry are
-restored in full, and a lost archive is rebuilt in full. A belief
+restored in full, and a lost archive is rebuilt from the
+institution's state. The reactivation record states what was
+actually restored ('restored': 'full', 'partial' when the archive
+capacity shed rows from the rebuild, or 'none' when there was no
+recorded archive or institution to rebuild from), so a failed or
+partial restoration is never recorded as a complete one. A belief
 bearer is dead by the time of the loss, so restored hypotheses do
 NOT go back into the bearer's live hypothesis store (that would
 read as the deceased believing again, connected to no living
@@ -150,18 +155,24 @@ def configure_reactivation(w, scale=None, flat_rate=None):
     this, a flat rate, once set, could never be lifted, and the
     flat key silently shadowed any scale set afterwards).
     """
+    # Validate every parameter before writing any of them: writing
+    # scale first and only then validating flat_rate left the new
+    # scale in the world when flat_rate was rejected, so a failed
+    # call changed the configuration it claimed to reject
+    # (review item 157).
+    if scale is not None and scale is not CLEAR and scale <= 0:
+        raise ValueError('history reactivation scale must be > 0')
+    if (flat_rate is not None and flat_rate is not CLEAR
+            and not 0 <= flat_rate <= 1):
+        raise ValueError('history reactivation flat rate must be '
+                         'within [0, 1]')
     if scale is CLEAR:
         w.pop(SCALE_KEY, None)
     elif scale is not None:
-        if scale <= 0:
-            raise ValueError('history reactivation scale must be > 0')
         w[SCALE_KEY] = scale
     if flat_rate is CLEAR:
         w.pop(FLAT_KEY, None)
     elif flat_rate is not None:
-        if not 0 <= flat_rate <= 1:
-            raise ValueError('history reactivation flat rate must be '
-                             'within [0, 1]')
         w[FLAT_KEY] = flat_rate
 
 
@@ -200,6 +211,11 @@ def _lose_beliefs(w, entry, log):
         lost.append(preserved)
     if hypotheses:
         store['hypotheses'] = {}
+        # Keep rule_experience's teacher index current: the holder's
+        # own received hypotheses have left the live store (lazy
+        # import: rule_experience reaches this module's callers).
+        import rule_experience
+        rule_experience.index_note_holder_cleared(w, holder)
     record = {'version': VERSION, 'period': w['period'],
               'kind': 'belief_lost', 'holder_kind': 'person',
               'holder': holder, 'count': len(lost),
@@ -215,6 +231,13 @@ def _lose_archive(w, entry, log):
               'holder': holder,
               'archive_history': entry.get('archive_history', 0),
               'archive_motions': entry.get('archive_motions', 0)}
+    # Snapshot the membership at loss time (review3 G3 #204): the
+    # experience layer attributes archive loss to these members, not
+    # to whoever belongs to the institution when it later ingests
+    # the row.
+    institution = w.get('institutions', {}).get(holder)
+    if institution is not None:
+        record['members'] = list(institution.get('members', []))
     log.append(record)
     archives = w.get(institution_archives.RECORD_KEY, {})
     if holder in archives:
@@ -315,22 +338,36 @@ def _reactivate_beliefs(w, entry, log):
 
 def _reactivate_archive(w, entry, log):
     holder = entry['holder']
+    # The record states what was actually restored (review items
+    # 19/20): 'full' only when every row of the rebuilt archive is
+    # present, 'partial' when the capacity re-application shed rows
+    # from the rebuild, and 'none' when there is nothing to rebuild
+    # from (no recorded archive, or the institution itself is gone)
+    # -- the previous code wrote 'full' in all three cases, so a
+    # restoration that never happened was recorded as a success.
     record = {'version': VERSION, 'period': w['period'],
               'kind': 'archive_reactivated',
               'holder_kind': 'institution', 'holder': holder,
               'lost_period': entry.get('period'),
-              'trace': trace_amount(entry), 'restored': 'full',
+              'trace': trace_amount(entry), 'restored': 'none',
               'restored_rows': 0}
     archives = w.get(institution_archives.RECORD_KEY, {})
     institution = w.get('institutions', {}).get(holder)
     if holder in archives and institution is not None:
         rebuilt = institution_archives.build_archive(holder, institution)
+        total_rows = (len(rebuilt.get('history', []))
+                      + len(rebuilt.get('motions', [])))
         capacity = w.get(CAPACITY_KEY)
         if capacity is not None:
             institution_archives.apply_capacity(rebuilt, capacity)
         archives[holder] = rebuilt
         record['restored_rows'] = (len(rebuilt.get('history', []))
                                    + len(rebuilt.get('motions', [])))
+        if rebuilt.get('shed_counts'):
+            record['shed_counts'] = dict(rebuilt['shed_counts'])
+        record['restored'] = ('full'
+                              if record['restored_rows'] == total_rows
+                              else 'partial')
     log.append(record)
     return record
 

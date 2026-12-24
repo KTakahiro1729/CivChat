@@ -99,12 +99,20 @@ def observe(w,api,row):
     k=row['actor'];s=w['affective_culture'];ctx=row['context'];channel=ctx.get('activity',ctx['kind'])
     tag=row['emotion'];known=s['people'].get(k,{})
     # Recognition is local, conditional on actual experience, not an omniscient global lookup.
+    # Order dependence (known behaviour, not an oversight): concepts are
+    # scanned in acquisition order (insertion order of `known`), each gets
+    # an independent 20% trial, and the loop returns at the first success,
+    # so the n-th concept's recognition probability is 0.2 * 0.8**(n-1).
+    # Recognition feeds experiences, naming and vector conversion, so the
+    # acquisition order leaves a mark on the causal state, not only on
+    # the records. Changing this would change trajectories and is a
+    # separate design decision, not part of a records fix.
     from affect_dynamics import VECTORS
     for cid,personal in known.items():
         d=s['definitions'][cid]
         if d['channel']!=channel or tag not in d['parents']:continue
         # One match per event, deterministic independent stream.
-        key='concept-experience:'+row['id']+':'+cid
+        key='concept-experience:'+row.get('draw_key',row['id'])+':'+cid
         first=getattr(api,'first_random',None)
         if (first(w,key) if first else api.rng(w,key).random())>=.2:continue
         personal['experiences']+=1
@@ -120,8 +128,12 @@ def observe(w,api,row):
             label(w,api,k,cid,api.rng(w,key+':name'),row['period'])
         return
     if len(known)>=MAX_KNOWN:return
+    # New-concept candidates are built from s['memory'], the per-tag
+    # index that keeps only the strongest experience per tag; recall()
+    # is not used here. Concept formation therefore sees the single
+    # strongest experience per tag, not frequency or recency.
     # Cheap first draw; construct a definition only on an exceptionally rare event.
-    key='concept-origin:'+row['id'];first=getattr(api,'first_random',None)
+    key='concept-origin:'+row.get('draw_key',row['id']);first=getattr(api,'first_random',None)
     draw=first(w,key) if first else api.rng(w,key).random()
     rates=s['rates']
     if draw>=rates['emotion']+rates['norm']:return
@@ -143,7 +155,7 @@ def observe(w,api,row):
         if not options:return
         norm,b=r.choice(options)
     else:norm=None
-    cid='C'+sha256(row['id'].encode()).hexdigest()[:24]
+    cid='C'+sha256(row.get('draw_key',row['id']).encode()).hexdigest()[:24]
     if cid in s['definitions']:return
     d=dict(kind=kind,parents=[tag,other],evidence=[row['id'],previous['id']],
            origin=k,period=row['period'],channel=channel,name=None)
@@ -163,7 +175,18 @@ def vector(w,row,base):
     return w['affective_culture']['definitions'][cid].get('vector',base)
 
 def contact(w,api,k,j):
-    """Only actual accepted contacts transmit named knowledge, not private feeling."""
+    """Only actual accepted contacts transmit named knowledge, not private feeling.
+
+    Two known behaviours to keep in mind when reading transmission
+    counts: (1) each direction draws one concept uniformly from the
+    holder's whole set, and an unnamed draw ends that direction, so
+    unnamed holdings consume transmission bandwidth (with trust 1.0
+    the success rate is .15 with one named concept, .15/4 with three
+    additional unnamed ones); (2) the two directions are processed
+    sequentially without a pre-contact freeze, unlike affect
+    contagion, so what the first direction teaches can shift the
+    second direction's draw and updates within the same encounter.
+    """
     s=w['affective_culture']
     for a,b in ((k,j),(j,k)):
         if not s['people'].get(b):continue

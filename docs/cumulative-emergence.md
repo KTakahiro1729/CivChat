@@ -6,9 +6,12 @@ former `--legacy-emergence` replay flag was removed on 2026-12-16; to compare
 against the previous v6 opportunity/gate policy, check out the code from git
 history.) `--phase off` disables external invention requests,
 not ordinary endogenous dynamics or the imported catalog. Annual reviews
-remain a separate required gate. The bundled default catalog contains five manually generalized rules from the
-20-year experimental run at period 80. Use an explicit catalog to replace it
-(including an empty catalog for controls).
+remain a separate required gate. A new year0 world starts with an empty
+mechanism catalog by default. The reviewed catalog of five manually
+generalized rules from the 20-year experimental run at period 80
+(`mechanism_catalog_v1.json`) is loaded only when chosen explicitly with
+`--mechanisms mechanism_catalog_v1.json`. Use an explicit catalog to replace
+the empty default (including an empty catalog for controls).
 
 ## Run and batch interpretation
 
@@ -57,7 +60,7 @@ the existing causal primitives and local eligible peers. State/dependencies,
 institution-instance motions and research-graph definitions are not supported
 as portable rules. No automatic semantic review or generalization is claimed.
 
-The default catalog preserves the effects, costs and outcome checks from five
+The reviewed five-mechanism catalog (`mechanism_catalog_v1.json`, loaded only via `--mechanisms`) preserves the effects, costs and outcome checks from five
 observed source rules (rest request norm, rest preference, nonmonetary teaching,
 small bridge loan, verification norm). Its local eligibility predicates and
 reduced per-actor probabilities are new design choices, not fitted parameters.

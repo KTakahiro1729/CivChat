@@ -55,7 +55,9 @@ actor, and the background is not one. The supply stock is therefore
 tracked as a quantity in the terms state, not as an object; units
 are conserved from delivery on (the boundary itself is exogenous,
 exactly as background currency is: execute_pay lets the background
-balance go negative). This is why the flag requires --econ-base.
+balance go negative). Background settlements go through the
+generalized substrate (econ_base), which is unconditional since its
+graduation (plan A, 2026-12-20).
 This module consumes no RNG and emits no events of its own.
 
 The flows that remain outside the terms are the ones the design
@@ -65,6 +67,8 @@ strength 0 in T4 does not close them either (recorded in plan
 section 4, T4 hand-off). The terms govern the purchase interface
 only (work-output purchases and background-reader purchases).
 """
+
+import econ_base
 
 VERSION = 1
 
@@ -206,14 +210,21 @@ def on_prepare(w):
     section 3.5.3). 'recovering' adds a fixed amount per season,
     'periodic' adds it only in the first season of each year,
     'depleting' never adds, 'unlimited' needs nothing. No RNG.
+
+    An untouched stock is initialized here first: the recovery is a
+    seasonal law, so it accrues from the start of the world whether
+    or not a purchase has happened yet. It must not wait for the
+    first purchase to initialize the stock (large-review pointer
+    182).
     """
     if not enabled(w):
         return
     t = terms(w)
     st = w['background_terms_state']
-    if st.get('stock_remaining') is None:
-        return
     regime = t['stock_regime']
+    if st.get('stock_remaining') is None:
+        st['stock_remaining'] = UNLIMITED_STOCK \
+            if regime == 'unlimited' else t['stock_units']
     add = 0
     if regime == 'recovering':
         add = t['stock_recovery']
@@ -273,18 +284,24 @@ def deliver(w, api, k, paid, reason):
         # for the same units, and writing both double-counts them
         # (a resale through econ_base.transfer_object draws on the
         # stock, so each sale duplicated a unit -- Q8 I02 finding).
-        t = terms(w)
         st = w['background_terms_state']
+        # The object's recorded price is the effective price at the
+        # moment of settlement -- the same per-unit value the
+        # settlement itself is valued at below -- not the nominal
+        # supply_price (large-review pointer 184; user decision
+        # 2026-12-21: record the effective price at settlement).
+        price = effective_price(w)
         oid = f"O{len(w['objects']) + 1:07}"
         w['objects'][oid] = {
             'id': oid, 'kind': SUPPLY_KIND, 'topic': '外部供給物',
             'creator': api.BG, 'owner': k, 'units': units,
-            'price': t['supply_price'], 'period': w['period'] + 1,
+            'price': price, 'period': w['period'] + 1,
         }
         actor = w['actors'][k]
         if oid not in actor['known_objects']:
             actor['known_objects'].append(oid)
-        value = units * effective_price(w)
+        econ_base.record_object_created(w, oid, units)
+        value = units * price
         st['stock_remaining'] -= units
         st['delivered_cents'] += value
         st['delivered_units'] += units

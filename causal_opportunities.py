@@ -2,7 +2,19 @@
 
 A candidate's meaning is NOT part of the execution rule. The first mechanism
 is a bounded, signed perturbation of physical food/fuel/goods output at clearing.
+
+Immutability is enforced at the read boundary: get() returns a deep
+copy, so a caller cannot rewrite a realized effect through the
+returned record (details() likewise copies).
+
+Activation vs. effect: row['activated'] lists every opportunity
+whose plan fired, including ones whose realized delta is 0
+(baseline 0, rounding, or the cumulative cap already reached).
+The effective set -- activations that actually changed output --
+is effective_ids() below; counts of 'activated' must not be read
+as counts of effects.
 """
+from copy import deepcopy
 import hashlib
 import json
 import conditional_history as history
@@ -87,7 +99,16 @@ def clear(w,api):
 
 
 def get(w,key):
-    return w.get(FIELD,{}).get('records',{}).get(key)
+    rec=w.get(FIELD,{}).get('records',{}).get(key)
+    return deepcopy(rec) if rec is not None else None
+
+
+def effective_ids(w,ids):
+    """The subset of activated opportunity ids that realized a
+    nonzero material delta. Zero-delta activations stay in
+    'activated' (the plan fired) but are not effects."""
+    records=w.get(FIELD,{}).get('records',{})
+    return [key for key in ids if records.get(key,{}).get('delta')]
 
 
 def details(w,key):
@@ -98,6 +119,14 @@ def details(w,key):
 
 
 def audit(w,full=False):
+    """Scope of this audit (declared): it verifies the internal
+    consistency of the opportunity records -- id reproducibility,
+    ranges, arithmetic of before/after/delta, and, with full=True,
+    replay of the random plan. It does NOT independently verify
+    that a record was reflected in the actual economic state: the
+    event_id is range-checked only, and neither the corresponding
+    event's kind/content nor the market output is cross-checked.
+    Claims beyond record-internal consistency need another audit."""
     if not enabled(w):return
     s=w[FIELD];p=w['period']
     assert history.enabled(w) and s['version']==VERSION and s['activation']==ACTIVATION

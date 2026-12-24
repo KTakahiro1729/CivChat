@@ -69,6 +69,12 @@ def _directed(w, src, dst, frozen, exchange_id, api):
     delta = {d: after[d] - before[d] for d in affect.DIMS}
     if not any(delta.values()):
         return
+    # The contagion count (the logged event and the affect.record
+    # below) counts transmissions that actually changed the state.
+    # A passed probability draw whose delta is all zero (e.g. a
+    # saturated recipient) returns above without being counted, so
+    # the count is not the number of successful draws and a
+    # transmission rate cannot be estimated from it alone.
     old = w.setdefault('affect_state', {}).get(dst, {})
     state = dict(vector=after, last_period=w['period'], recent=list(old.get('recent', [])),
                  decay=old.get('decay', .48))

@@ -90,7 +90,7 @@ class ValidationTests(VocabTestCase):
     def test_denominated_issuance_validates(self):
         for ef in ({'op': 'credit_sale', 'term': 2,
                     'denomination': 'labor',
-                    'subject': {'hours': 5, 'action': 'repair'}},
+                    'subject': {'hours': 5}},
                    {'op': 'credit_sale', 'term': 1,
                     'denomination': 'in_kind',
                     'subject': {'object': 'O0000001', 'units': 1}},
@@ -98,7 +98,7 @@ class ValidationTests(VocabTestCase):
                     'denomination': 'medium'},
                    {'op': 'cash_loan', 'cents': 100, 'term': 3,
                     'denomination': 'labor',
-                    'subject': {'hours': 2, 'action': 'haul'}}):
+                    'subject': {'hours': 2}}):
             self.assertTrue(cr.validate(spec_with([ef])), ef)
 
     def test_denominated_issuance_rejects_bad_shapes(self):
@@ -106,7 +106,7 @@ class ValidationTests(VocabTestCase):
                    {'op': 'credit_sale', 'term': 1,
                     'denomination': 'score'},
                    {'op': 'credit_sale', 'term': 1,
-                    'subject': {'hours': 5, 'action': 'repair'}},
+                    'subject': {'hours': 5}},
                    {'op': 'credit_sale', 'term': 1,
                     'denomination': 'currency',
                     'subject': {'object': 'O0000001', 'units': 1}},
@@ -115,7 +115,7 @@ class ValidationTests(VocabTestCase):
                     'subject': {'object': 'O0000001', 'units': 0}},
                    {'op': 'cash_loan', 'cents': 100, 'term': 3,
                     'denomination': 'labor',
-                    'subject': {'hours': 0, 'action': 'haul'}}):
+                    'subject': {'hours': 0}}):
             with self.assertRaises(ValueError, msg=str(ef)):
                 cr.validate(spec_with([ef]))
 
@@ -185,7 +185,7 @@ class DenominatedIssuanceTests(VocabTestCase):
         e.make(w, '01', 'equipment', 'fixture', 1, 100)
         e.relation(w, '02', '01')['trust'] = .8
         ef = {'op': 'credit_sale', 'term': 2, 'denomination': 'labor',
-              'subject': {'hours': 5, 'action': 'repair'}}
+              'subject': {'hours': 5}}
         self.assertEqual(
             cr.effect(w, self.rec('01'), {}, {}, e, '01', '02', ef), 1)
         row = w['contracts']['C1']
@@ -222,7 +222,7 @@ class DenominatedIssuanceTests(VocabTestCase):
         e.make(w, '01', 'equipment', 'fixture', 1, 100)
         e.relation(w, '02', '01')['trust'] = .8
         ef = {'op': 'credit_sale', 'term': 1, 'denomination': 'labor',
-              'subject': {'hours': 5, 'action': 'repair'}}
+              'subject': {'hours': 5}}
         self.assertEqual(
             cr.effect(w, self.rec('01'), {}, {}, e, '01', '02', ef), 0)
         self.assertNotIn('contracts', w)
@@ -377,7 +377,7 @@ class CompositionExperimentTests(VocabTestCase):
         w['neighbors']['01'] = ['02']
         sale = spec_with([{'op': 'credit_sale', 'term': 2,
                            'denomination': 'labor',
-                           'subject': {'hours': 6, 'action': 'repair'}}],
+                           'subject': {'hours': 6}}],
                           conditions=cash)
         cr.validate(sale)
         cr.run(w, None, self.rec('01', 'n7:comp-sale'), {}, e, sale)
@@ -412,7 +412,7 @@ class CompositionExperimentTests(VocabTestCase):
         w['neighbors']['01'] = ['02']
         sale = spec_with([{'op': 'credit_sale', 'term': 2,
                            'denomination': 'labor',
-                           'subject': {'hours': 6, 'action': 'repair'}}],
+                           'subject': {'hours': 6}}],
                          conditions=[{'field': 'cash', 'op': '>=',
                                       'value': 0}])
         cr.validate(sale)

@@ -30,7 +30,10 @@ def contacts(w, k):
         if not b or not b.get('alive', b.get('active', True)) or t.get('trust', 0) < TRUST_MIN:
             continue
         trusted[b['location']] = trusted.get(b['location'], 0) + 1
-        if b.get('identity', {}).get('faith') == a.get('identity', {}).get('faith'):
+        # Missing faith on both sides is not a shared faith: two absent
+        # values (None == None) must not count as "same".
+        faith_a = a.get('identity', {}).get('faith')
+        if faith_a is not None and b.get('identity', {}).get('faith') == faith_a:
             same[b['location']] = same.get(b['location'], 0) + 1
     return trusted, same
 

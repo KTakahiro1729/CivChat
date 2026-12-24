@@ -98,6 +98,170 @@ class OccupationSweep(unittest.TestCase):
         self.assertEqual([ev['kind'] for ev in log.events],
                          ['occupation_change', 'occupation_change'])
 
+    def test_industry_and_income_follow_skills_stay(self):
+        # A-03: industry is recomputed from the new occupation
+        # (sectors.classify). Receipts take the first of four annual
+        # steps towards the median receipts of the other people in
+        # the new occupation at the same location, read from the
+        # snapshot before the sweep: 01 moves 111 -> 139 towards
+        # 02's 222, and 02 moves 222 -> 194 towards 01's 111 (03 has
+        # no finances and is not a peer). Skills and special
+        # activities stay with the person
+        # (docs/decisions/occupation-change-income-skills.md).
+        actors = {
+            '01': {'age': 30, 'alive': True, 'location': 'L1',
+                   'occupation': '農民', 'industry': 'food',
+                   'finances': {'annual_receipts': 111},
+                   'skills': {'work': .5}, 'special': ['learn']},
+            '02': {'age': 40, 'alive': True, 'location': 'L1',
+                   'occupation': '炭鉱労働者', 'industry': 'fuel',
+                   'finances': {'annual_receipts': 222},
+                   'skills': {'work': .6}, 'special': ['care']},
+            # Too young to change; keeps '農民' present as a target
+            # after 01 has already changed away from it.
+            '03': {'age': 18, 'alive': True, 'location': 'L1',
+                   'occupation': '農民', 'industry': 'food'},
+        }
+        w = {'seed': 5, 'period': 3, 'actors': actors,
+             'money': {'01': 10000, '02': 10000, '03': 0, 'BACKGROUND': 0}}
+        lc.configure(w, True, occupation_annual_prob=1.0)
+        lc.occupation_sweep(w, fake_rng, FakeLog(), StubApi())
+        a, b = actors['01'], actors['02']
+        self.assertEqual((a['occupation'], a['industry']),
+                         ('炭鉱労働者', 'fuel'))
+        self.assertEqual((b['occupation'], b['industry']),
+                         ('農民', 'food'))
+        self.assertEqual(a['finances']['annual_receipts'], 139)
+        self.assertEqual(b['finances']['annual_receipts'], 194)
+        self.assertEqual(
+            a['occupation_income_adjustment']['years_remaining'], 3)
+        self.assertEqual(
+            b['occupation_income_adjustment']['years_remaining'], 3)
+        self.assertEqual(a['skills'], {'work': .5})
+        self.assertEqual(a['special'], ['learn'])
+
+    def test_income_moves_gradually_to_peer_median(self):
+        actors = {
+            '01': {'age': 30, 'alive': True, 'location': 'L1',
+                   'occupation': 'miner',
+                   'finances': {'annual_receipts': 100},
+                   'skills': {'work': .5}, 'special': ['learn'],
+                   'occupation_income_adjustment': {
+                       'occupation': 'miner', 'years_remaining': 4,
+                       'started_period': 0}},
+            '02': {'age': 40, 'alive': True, 'location': 'L1',
+                   'occupation': 'miner',
+                   'finances': {'annual_receipts': 200}},
+            '03': {'age': 40, 'alive': True, 'location': 'L1',
+                   'occupation': 'miner',
+                   'finances': {'annual_receipts': 300}},
+            '04': {'age': 40, 'alive': True, 'location': 'L1',
+                   'occupation': 'miner',
+                   'finances': {'annual_receipts': 1000}},
+            # None of these is a peer: another location, another
+            # occupation, an organization, and invalid receipts.
+            '05': {'age': 40, 'alive': True, 'location': 'L2',
+                   'occupation': 'miner',
+                   'finances': {'annual_receipts': 10000}},
+            '06': {'age': 40, 'alive': True, 'location': 'L1',
+                   'occupation': 'farmer',
+                   'finances': {'annual_receipts': 10000}},
+            '07': {'type': 'organization', 'alive': True,
+                   'location': 'L1', 'occupation': 'miner',
+                   'finances': {'annual_receipts': 10000}},
+            '08': {'age': 40, 'alive': True, 'location': 'L1',
+                   'occupation': 'miner',
+                   'finances': {'annual_receipts': float('nan')}},
+        }
+        w = {'seed': 5, 'period': 3, 'actors': actors,
+             'money': {'BACKGROUND': 0}}
+        lc.configure(w, True, occupation_annual_prob=0.0)
+        log = FakeLog()
+        seen = []
+        for period in (3, 7, 11, 15):
+            w['period'] = period
+            lc.occupation_sweep(w, fake_rng, log, StubApi())
+            seen.append(actors['01']['finances']['annual_receipts'])
+        # Median peer receipts are 300; four equal annual steps.
+        self.assertEqual(seen, [150, 200, 250, 300])
+        self.assertNotIn('occupation_income_adjustment', actors['01'])
+        self.assertEqual(actors['01']['skills'], {'work': .5})
+        self.assertEqual(actors['01']['special'], ['learn'])
+        adjustments = [ev for ev in log.events
+                       if ev['kind'] == 'occupation_income_adjustment']
+        self.assertEqual([ev['target_receipts'] for ev in adjustments],
+                         [300, 300, 300, 300])
+        self.assertEqual([ev['peer_count'] for ev in adjustments],
+                         [3, 3, 3, 3])
+
+    def test_income_adjustment_uses_start_of_sweep_snapshot(self):
+        actors = {
+            '01': {'age': 30, 'alive': True, 'location': 'L1',
+                   'occupation': 'miner',
+                   'finances': {'annual_receipts': 100},
+                   'occupation_income_adjustment': {
+                       'occupation': 'miner', 'years_remaining': 1}},
+            '02': {'age': 30, 'alive': True, 'location': 'L1',
+                   'occupation': 'miner',
+                   'finances': {'annual_receipts': 300},
+                   'occupation_income_adjustment': {
+                       'occupation': 'miner', 'years_remaining': 1}},
+            '03': {'age': 40, 'alive': True, 'location': 'L1',
+                   'occupation': 'miner',
+                   'finances': {'annual_receipts': 200}},
+        }
+        w = {'seed': 5, 'period': 3, 'actors': actors,
+             'money': {'BACKGROUND': 0}}
+        lc.configure(w, True, occupation_annual_prob=0.0)
+        lc.occupation_sweep(w, fake_rng, FakeLog(), StubApi())
+        # From the snapshot, 01's peers are 300 and 200 (median 250)
+        # and 02's peers are 100 and 200 (median 150). Processing
+        # 01 first must not change 02's target.
+        self.assertEqual(actors['01']['finances']['annual_receipts'], 250)
+        self.assertEqual(actors['02']['finances']['annual_receipts'], 150)
+
+    def test_income_adjustment_pauses_without_peer_then_resumes(self):
+        actors = {
+            '01': {'age': 30, 'alive': True, 'location': 'L1',
+                   'occupation': 'miner',
+                   'finances': {'annual_receipts': 100},
+                   'occupation_income_adjustment': {
+                       'occupation': 'miner', 'years_remaining': 2}},
+        }
+        w = {'seed': 5, 'period': 3, 'actors': actors,
+             'money': {'BACKGROUND': 0}}
+        lc.configure(w, True, occupation_annual_prob=0.0)
+        lc.occupation_sweep(w, fake_rng, FakeLog(), StubApi())
+        self.assertEqual(actors['01']['finances']['annual_receipts'], 100)
+        self.assertEqual(
+            actors['01']['occupation_income_adjustment']
+            ['years_remaining'], 2)
+
+        actors['02'] = {'age': 40, 'alive': True, 'location': 'L1',
+                        'occupation': 'miner',
+                        'finances': {'annual_receipts': 300}}
+        w['period'] = 7
+        lc.occupation_sweep(w, fake_rng, FakeLog(), StubApi())
+        self.assertEqual(actors['01']['finances']['annual_receipts'], 200)
+        self.assertEqual(
+            actors['01']['occupation_income_adjustment']
+            ['years_remaining'], 1)
+
+        # An occupation change outside the sweep cancels the old
+        # occupation's remaining adjustment.
+        actors['01']['occupation'] = 'farmer'
+        w['period'] = 11
+        lc.occupation_sweep(w, fake_rng, FakeLog(), StubApi())
+        self.assertEqual(actors['01']['finances']['annual_receipts'], 200)
+        self.assertNotIn('occupation_income_adjustment', actors['01'])
+
+    def test_income_adjust_years_must_be_positive_int(self):
+        w = hand_world()
+        for years in (0, -1, 1.5, True):
+            with self.assertRaises(ValueError):
+                lc.configure(
+                    w, True, occupation_income_adjust_years=years)
+
     def test_only_at_year_boundary(self):
         w = hand_world(prob=1.0)
         w['period'] = 4  # next period 5 is not a year boundary

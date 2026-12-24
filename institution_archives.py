@@ -100,9 +100,17 @@ def apply_capacity(entry, capacity):
 
 
 def reactivated_archive_ids(w):
-    """Institutions whose archive loss has been reactivated (P4)."""
+    """Institutions whose archive loss has been reactivated (P4).
+
+    A reactivation record that restored nothing ('restored' ==
+    'none' in history_loss: no recorded archive or no institution
+    to rebuild from) does not count: the archive stays lost, and
+    record() keeps rebuilding it as a trace stub instead of
+    resurrecting it from the institution state.
+    """
     return {entry['holder'] for entry in w.get('history_loss_log', [])
-            if entry.get('kind') == 'archive_reactivated'}
+            if entry.get('kind') == 'archive_reactivated'
+            and entry.get('restored') != 'none'}
 
 
 def record(w):

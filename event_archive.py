@@ -130,21 +130,123 @@ def check_coverage(root,db,segment,first,last,*,full=False):
             if not block_path(root,ref[-1]).is_file():raise ValueError('event block missing')
             if full:_load(root,ref)
         return
+    # A segment without blocks is hot: its rows live in the events
+    # table. The count/span check is a single aggregate query, cheap
+    # enough to run at every verification level -- without it a light
+    # check cannot detect missing hot rows at all.
+    n,lo,hi=db.execute('SELECT count(*),min(id),max(id) FROM events WHERE segment=?',(segment,)).fetchone()
+    if n!=max(0,last-first+1) or (n and (lo!=first or hi!=last)):
+        raise ValueError('event row coverage mismatch')
     if full:
-        n,lo,hi=db.execute('SELECT count(*),min(id),max(id) FROM events WHERE segment=?',(segment,)).fetchone()
-        if n!=max(0,last-first+1) or (n and (lo!=first or hi!=last)):
-            raise ValueError('event row coverage mismatch')
+        # E-15: full verification decodes and checks every hot row's
+        # payload, as _load does for archived blocks. Count/span
+        # alone cannot see a payload that no longer decodes, is not
+        # JSON, or disagrees with its id/period/kind columns -- and
+        # the subject-index rebuild in verify() cannot see the last
+        # of those either, since it reads only the payload.
+        expected=first
+        for ident,period,kind,payload in db.execute(
+                'SELECT id,period,kind,payload FROM events '
+                'WHERE segment=? ORDER BY id',(segment,)):
+            if ident!=expected:
+                raise ValueError('event row coverage mismatch')
+            expected+=1
+            try:
+                event=json.loads(decode(payload))
+            except Exception as exc:
+                raise ValueError(
+                    'event row payload is corrupt (segment %r, id %r)'
+                    %(segment,ident)) from exc
+            if not isinstance(event,dict) or event.get('id')!=ident \
+                    or event.get('period')!=period \
+                    or event.get('kind')!=kind:
+                raise ValueError(
+                    'event row payload identity mismatch '
+                    '(segment %r, id %r)'%(segment,ident))
+
+
+def _check_subject_index(root,db,segments):
+    """Rebuild the per-subject index from the event payloads and
+    compare it with the stored index (review 172).
+
+    The payloads are authoritative; the index is derived. A segment
+    whose payloads cannot be indexed (subjects.add refuses, e.g.
+    legacy non-array parents) must have no stored index entry, and an
+    indexed segment's stored rows must equal the rebuilt ones exactly.
+    """
+    if segments and not subjects.exists(db):
+        raise ValueError('event subject index missing')
+    expected={}
+    for segment,first,last in segments:
+        blocks=refs(db,segment)
+        if blocks:
+            payloads=[row[3] for ref in blocks for row in _load(root,ref)]
+        else:
+            payloads=[decode(p) for (p,) in db.execute(
+                'SELECT payload FROM events WHERE segment=? ORDER BY id',
+                (segment,))]
+        index={};ok=True
+        for raw in payloads:
+            if not subjects.add(index,json.loads(raw)):ok=False;break
+        if ok:expected[segment]=index
+    stored_segments={r[0] for r in db.execute('SELECT segment FROM event_subject_segments')}
+    if stored_segments!=set(expected):
+        raise ValueError('event subject index segment set mismatch')
+    for segment,index in expected.items():
+        stored={actor:ids for actor,ids in db.execute(
+            'SELECT actor,ids FROM event_subjects WHERE segment=?',(segment,))}
+        rebuilt={actor:subjects.pack(ids) for actor,ids in index.items()}
+        if stored!=rebuilt:
+            raise ValueError('event subject index mismatch for segment %r'%(segment,))
 
 
 def verify(root):
+    """Full verification of every segment in the store.
+
+    The returned 'events' count covers only the LATEST lineage -- the
+    finalized history a reader of this run actually sees. Segments the
+    lineage does not reach (leftovers of interrupted or superseded
+    publishes) are still fully checked, but their events are reported
+    separately as 'orphan_events' so the two are never conflated
+    (contrast logical_digest, whose count deliberately includes
+    orphans as a store-wide checksum).
+
+    Two distinct things are verified: the physical integrity of the
+    store (DB integrity, segment coverage, block contents, and the
+    per-subject index rebuilt from the payloads) and the logical
+    completeness of the finalized history. The second requires
+    LATEST: a LATEST that names a checkpoint the lineage cannot
+    resolve fails the verification outright (review 170), and a
+    missing LATEST leaves the finalized history unverifiable, which
+    is reported as verified=False with every segment counted as an
+    orphan instead of silently counting all events as finalized
+    (review 171).
+    """
     root=Path(root)
     with closing(sqlite3.connect((root/'events.sqlite').resolve().as_uri()+'?mode=ro',uri=True)) as db:
         if db.execute('PRAGMA integrity_check').fetchone()!=('ok',):raise ValueError('event DB integrity check failed')
-        count=0
-        for segment,first,last in db.execute('SELECT segment,first_id,last_id FROM segments'):
+        latest=(root/'LATEST').read_text().strip() if (root/'LATEST').is_file() else None
+        lineage_verified=latest is not None
+        if latest is not None:
+            from event_journal import lineage
+            rows,unresolved=lineage(db,latest)
+            # A fully resolved lineage ends at the root checkpoint,
+            # whose parent is '' (or None); any other leftover name
+            # is a checkpoint the lineage could not resolve.
+            if unresolved or not rows:
+                raise ValueError('LATEST checkpoint %r is not in the journal lineage'%(latest,))
+            chain={seg for _,seg,_,_ in rows}
+        else:
+            chain=set()
+        segments=list(db.execute('SELECT segment,first_id,last_id FROM segments'))
+        count=0;orphans=0
+        for segment,first,last in segments:
             check_coverage(root,db,segment,first,last,full=True)
-            count+=max(0,last-first+1)
-    return dict(events=count,verified=True)
+            if segment in chain:count+=max(0,last-first+1)
+            else:orphans+=max(0,last-first+1)
+        _check_subject_index(root,db,segments)
+    return dict(events=count,orphan_events=orphans,
+                verified=lineage_verified,lineage_verified=lineage_verified)
 
 
 def logical_digest(root):
@@ -170,6 +272,18 @@ def logical_digest(root):
                 h.update(b'\n');count+=1
         segments=list(db.execute('SELECT * FROM segments ORDER BY checkpoint'))
     return count,h.hexdigest(),segments
+
+
+def require_closed(path):
+    """Refuse to copy events.sqlite while a journal/WAL sidecar may
+    still hold un-checkpointed rows (E-09).  Copying only the main
+    file would silently drop those rows; the archive path has always
+    refused this, and fork/package now refuse it the same way."""
+    path = Path(path)
+    if any(path.with_name(path.name + s).exists()
+           for s in ('-wal', '-journal', '-shm')):
+        raise ValueError(
+            'event journal must be closed before copying events.sqlite')
 
 
 def archive(root,keep_segments=2):

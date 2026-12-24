@@ -74,6 +74,14 @@ def _descendants(w,api,region,prior):
     One descendant per primary parent; two-parent coupling requires a realized,
     same-sign fuel and goods effect. Scarcity response is contingent on unmet
     demand and may reinforce or oppose the parent. Never reads semantic labels.
+
+    Declared split of roles: the *trigger* is the realized effect
+    (a parent with last_delta == 0 never derives), but the
+    descendant's *magnitude* is computed from the latent bps
+    coefficients of the parents, not from the realized deltas.
+    A descendant coefficient can therefore exceed the parent's
+    realized, cap-suppressed delta; that is the latent-mechanism
+    model, stated here so the two quantities are not conflated.
     """
     s=w[FIELD];period=w['period']+1;lineage=s['lineage'];active=s['active'][region]
     # One best eligible fuel cause per sign; no cross-product of active phenomena.
@@ -160,6 +168,16 @@ def detail(w,id):
 
 
 def audit(w,full=False):
+    """Scope of this audit (declared): for roots, full=True
+    cross-checks the originating opportunity record (event_id,
+    bps, delta). For descendants (input_coupling /
+    scarcity_response) it checks parent existence, region,
+    commodity, depth, period ordering and that parent event ids
+    fall before the descendant's event; it does NOT verify that a
+    parent event is this phenomenon's own event, that the parent's
+    realized effect was nonzero or of matching sign at derivation
+    time, or replay the derivation's random draws. Genealogy
+    claims beyond structural consistency need another audit."""
     if not enabled(w):return
     import causal_opportunities as opaque
     s=w[FIELD];p=w['period'];lineage=s['lineage']

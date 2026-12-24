@@ -133,12 +133,32 @@ def _split_differential(folder, w, previous):
     if _last_memo is not None and previous is not None and _last_memo['folder'] == str(previous):
         memo_entries = _last_memo['entries']
 
+    actor_order = list(records)
+    is_store = isinstance(records, EmotionStore)
+    # C-07: a lazy store's unmaterialized, untouched actors must not be
+    # loaded just to prove them unchanged. When the store's backing
+    # checkpoint is the `previous` checkpoint, its archived segment for
+    # such an actor is exactly the previous segment, so it is reused
+    # directly without materializing the actor's rows.
+    store_fast_path = is_store and previous is not None \
+        and Path(previous) == records._folder
     segments = []          # per-actor segment dicts, in stream order
     changed_pieces = []    # byte pieces that must go through the chunk store
     changed_spans = []     # (segment index, start, count) into changed_pieces keys
     serialized = hashed = 0
     reused = 0
-    for actor, rows in records.items():
+    fetched = {}           # actor -> rows, only for actors actually read
+    for actor in actor_order:
+        if store_fast_path and actor not in records._cache \
+                and actor not in records._added \
+                and actor not in records._dirty:
+            seg = prev_segments.get(actor)
+            if seg is not None:
+                segments.append(dict(seg))
+                reused += 1
+                continue
+        rows = records[actor]
+        fetched[actor] = rows
         seg = _reusable_segment(actor, rows, prev_segments, memo_entries)
         if seg is not None:
             seg = dict(seg)
@@ -188,7 +208,7 @@ def _split_differential(folder, w, previous):
     info = dict(version=1, bytes=total, sha256=root_digest, chunks=chunks,
                 emotion_format=2,
                 segments=[[actor, seg['digest'], seg['bytes'], seg['rows'], seg['chunks']]
-                          for actor, seg in zip(records, segments)])
+                          for actor, seg in zip(actor_order, segments)])
     reference = chunk_storage.reference(path)
     # U19-e (chunk packing) adds blob_exists/blob_bytes; prefer them when
     # present so packed stores work whichever unit merges first.
@@ -200,17 +220,35 @@ def _split_differential(folder, w, previous):
         chunk_storage.atomic(reference, chunk_storage.reference(Path(previous) / FILE).read_bytes())
     else:
         chunk_storage.atomic(reference, json.dumps(info, separators=(',', ':')).encode())
-    _write_index(folder, info, records, segments)
+    _write_index(folder, info, actor_order, segments)
     chunk_storage.sync_dir(folder)
 
     from emotions import HistoryRows
     entries = {}
-    for actor, rows in records.items():
+    # Only actors actually read above are noted committed, and the memo
+    # only keeps plain (untracked) row lists: HistoryRows prove
+    # "unchanged" through their own append tracking, and holding every
+    # actor's rows in the memo would keep a lazy store's actors resident
+    # and defeat release() (C-07).
+    for actor, rows in fetched.items():
         if isinstance(rows, HistoryRows):
             rows._note_committed()
-        entries[actor] = (rows, len(rows),
-                          rows[0] if rows else None, rows[-1] if rows else None)
+        else:
+            entries[actor] = (rows, len(rows),
+                              rows[0] if rows else None, rows[-1] if rows else None)
     _last_memo = dict(folder=str(folder), entries=entries)
+    if is_store:
+        # C-06: the rows just committed now live in this checkpoint, not
+        # in the checkpoint the store was loaded from. Rebind the store
+        # to the new checkpoint so release() followed by a reload reads
+        # the committed rows instead of resurrecting the load-time ones.
+        new_entries = []
+        offset = 1
+        for actor, seg in zip(actor_order, segments):
+            new_entries.append((actor, offset, seg['bytes']))
+            offset += seg['bytes'] + 1
+        records._rebind_committed(folder, new_entries,
+                                  _verify_v2_stream(folder, info))
     last_split_stats.clear()
     last_split_stats.update(
         serialized_bytes=serialized, hashed_bytes=hashed,
@@ -448,6 +486,25 @@ class EmotionStore(Mapping):
             del self._cache[actor]
             return True
         return False
+
+    def _rebind_committed(self, folder, entries, chunk_spans):
+        """Point this store at a checkpoint a differential split just
+        wrote from it (C-06). The cached and newly assigned rows are the
+        rows that were committed, so they stay resident; every other
+        actor's range now refers to the new checkpoint's segments, and
+        actors assigned through the store become archived actors."""
+        self._folder = Path(folder)
+        self._root = None
+        self._entries = list(entries)
+        self._positions = {actor: (offset, length)
+                           for actor, offset, length in self._entries}
+        self._spans = list(chunk_spans)
+        self._span_starts = [start for start, _end, _key in self._spans]
+        self._last_chunk = None
+        for actor, rows in self._added.items():
+            self._cache[actor] = rows
+        self._added = {}
+        self._dirty = set()
 
     # -- Per-actor reads ------------------------------------------------------
     def _load(self, actor, span):

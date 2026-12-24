@@ -82,7 +82,12 @@ def validate_candidates(rows):
 def _idea_key(row):
     text=row.get('idea',row.get('no_idea',''))
     text=unicodedata.normalize('NFKC',text).casefold()
-    return re.sub(r'[^\w]|_','',text)
+    # Only notation that carries no meaning is folded away:
+    # whitespace and sentence punctuation (review 41). Operator and
+    # symbol characters are meaning-bearing, so they stay in the
+    # key: 'A+B' and 'A-B' are different ideas and must not collide
+    # as duplicates, while 'Try it!' and 'try it' still do.
+    return re.sub(r"[\s。、.,!！?？:;：；・…_\"'“”‘’()（）\[\]【】「」『』]+",'',text)
 
 def choose(w,api,q,rows):
     validate_candidates(rows)

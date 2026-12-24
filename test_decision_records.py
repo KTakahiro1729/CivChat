@@ -12,14 +12,18 @@ import structural_evolution as se
 
 def sample_record(**overrides):
     entry = dict(
-        version=1, period=3, institution='a', motion_id='a:M1',
-        field='dues', value=5, passed=True, yes=2, no=1,
+        version=2, period=3, institution='a', motion_id='a:M1',
+        field='dues', value=5, passed=True, execution='applied',
+        yes=2, no=1,
         parties=[
-            {'actor': '01', 'stance': 'propose', 'adopted': True,
+            {'actor': '01', 'stance': 'propose', 'vote': True,
+             'adopted': True,
              'emotion': {'labels': ['喜び'], 'profile': 'default'}},
-            {'actor': '02', 'stance': 'support', 'adopted': True,
+            {'actor': '02', 'stance': 'support', 'vote': True,
+             'adopted': True,
              'emotion': {'labels': ['喜び'], 'profile': 'default'}},
-            {'actor': '03', 'stance': 'oppose', 'adopted': False,
+            {'actor': '03', 'stance': 'oppose', 'vote': False,
+             'adopted': False,
              'emotion': {'labels': ['不安'], 'profile': 'default'}}],
         refs=[])
     entry.update(overrides)
@@ -35,28 +39,72 @@ class FormTests(unittest.TestCase):
             dr.validate(sample_record(extra=1))
         with self.assertRaises(ValueError):
             dr.validate(sample_record(
-                parties=[{'actor': '01', 'stance': 'propose',
+                parties=[{'actor': '01', 'stance': 'propose', 'vote': True,
                           'adopted': True,
                           'emotion': {'labels': ['喜び'],
                                       'profile': 'default'},
                           'reason': '自由文'}]))
         with self.assertRaises(ValueError):  # two proposers
             dr.validate(sample_record(parties=[
-                dict(actor='01', stance='propose', adopted=True,
+                dict(actor='01', stance='propose', vote=True, adopted=True,
                      emotion={'labels': ['喜び'], 'profile': 'default'}),
-                dict(actor='02', stance='propose', adopted=True,
+                dict(actor='02', stance='propose', vote=True, adopted=True,
                      emotion={'labels': ['喜び'], 'profile': 'default'})]))
         with self.assertRaises(ValueError):  # label outside the vocabulary
             dr.validate(sample_record(parties=[
-                dict(actor='01', stance='propose', adopted=True,
+                dict(actor='01', stance='propose', vote=True, adopted=True,
                      emotion={'labels': ['存在しない感情'],
                               'profile': 'default'})]))
         with self.assertRaises(ValueError):  # unknown stance
             dr.validate(sample_record(parties=[
-                dict(actor='01', stance='propose', adopted=True,
+                dict(actor='01', stance='propose', vote=True, adopted=True,
                      emotion={'labels': ['喜び'], 'profile': 'default'}),
-                dict(actor='02', stance='abstain', adopted=False,
+                dict(actor='02', stance='abstain', vote=False, adopted=False,
                      emotion={'labels': ['不安'], 'profile': 'default'})]))
+        with self.assertRaises(ValueError):  # passed but marked rejected
+            dr.validate(sample_record(execution='rejected'))
+        with self.assertRaises(ValueError):  # ballot contradicts stance
+            dr.validate(sample_record(parties=[
+                dict(actor='01', stance='propose', vote=True, adopted=True,
+                     emotion={'labels': ['喜び'], 'profile': 'default'}),
+                dict(actor='02', stance='support', vote=False, adopted=True,
+                     emotion={'labels': ['喜び'], 'profile': 'default'}),
+                dict(actor='03', stance='oppose', vote=False, adopted=False,
+                     emotion={'labels': ['不安'], 'profile': 'default'})]))
+
+
+class BuildTests(unittest.TestCase):
+    def build(self, members, votes, passed):
+        w, _g = make_world(True)
+        motion = {'actor': '01', 'field': 'dues', 'value': 5}
+        return dr.build(w, 'a', 'a:M1', motion, members, votes, passed,
+                        w['period'] + 1)
+
+    def test_proposer_ballot_recoverable(self):
+        # U-36: the proposer voted against their own motion; the record
+        # must show that instead of fixing them to the motion's outcome.
+        row = self.build(['01', '02', '03'], [False, True, True], True)
+        proposer = [p for p in row['parties']
+                    if p['stance'] == 'propose'][0]
+        self.assertEqual(proposer['actor'], '01')
+        self.assertIs(proposer['vote'], False)
+        self.assertIs(proposer['adopted'], True)
+        self.assertEqual(len(row['parties']), 3)
+
+    def test_proposer_absent_from_voters_has_no_ballot(self):
+        row = self.build(['02', '03'], [True, False], False)
+        proposer = [p for p in row['parties']
+                    if p['stance'] == 'propose'][0]
+        self.assertIsNone(proposer['vote'])
+
+
+class RecordGateTests(unittest.TestCase):
+    def test_record_enforces_history_gate_itself(self):
+        # U-38: record() must not write when history_base recording is
+        # off, even when called directly, bypassing governance's check.
+        w = {}
+        self.assertIsNone(dr.record(w, sample_record()))
+        self.assertEqual(w, {})
 
 
 def make_world(on):
@@ -103,6 +151,13 @@ class GovernanceRecordingTests(unittest.TestCase):
         row = rows[0]
         self.assertEqual(row['motion_id'], 'a:M1')
         self.assertEqual(row['passed'], motion['status'] == 'passed')
+        # U-37: the record separates the resolution from its execution.
+        self.assertEqual(row['execution'],
+                         'applied' if row['passed'] else 'rejected')
+        # U-36: the proposer's own ballot is on their row.
+        proposer = [p for p in row['parties']
+                    if p['stance'] == 'propose'][0]
+        self.assertIn(proposer['vote'], (True, False))
         self.assertEqual(row['yes'] + row['no'], 3)
         stances = {p['actor']: p['stance'] for p in row['parties']}
         self.assertEqual(stances['01'], 'propose')

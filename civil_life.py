@@ -1,9 +1,11 @@
 """Ordinary life, bounded social learning and consistent longitudinal observations.
 Structured beliefs record when they were acquired and how they changed.
 """
+import money_units
 from collections import Counter
 import names,goal_inertia
 import affect_dynamics as affect
+import axiom_records
 def active(w):return w.get('civil_life_version',0)>=1
 def _note(belief,period,kind,source):
     belief.setdefault('since',period)
@@ -52,7 +54,7 @@ def start(w,api):
         for claim,belief in list(s['beliefs'].items()):
             belief['confidence']*=.99
             if belief['confidence']<.04:del s['beliefs'][claim]
-        n['security']=api.clamp(.25+(.4 if a['arrears'] else 0)+.35*(api.amount(w,k)<a['finances']['annual_expenses']*25))
+        n['security']=api.clamp(.25+(.4 if a['arrears'] else 0)+.35*(api.amount(w,k)<money_units.quarterly_cents(a['finances']['annual_expenses'])))
 def remember(w,a,kind,**detail):
     s=a['life'];s['memory'].append(dict(period=w['period']+1,kind=kind,**detail));s['memory']=s['memory'][-24:]
 def contact(w,k,j,api):
@@ -111,6 +113,12 @@ def act(w,k,api):
     snapshots=dict(zip(scores,affect.decision_snapshots(w,k,[activities[x] for x in scores])))
     inert=goal_inertia.bonus(w,k,s,api)
     goal=max(scores,key=lambda x:scores[x]+affect.goal_bias(snapshots[x],x)+(inert if x==s['goal'] else 0))
+    if axiom_records.enabled(w):
+        axiom_records.record_choice(w,k,'life_goal',[
+            dict(key=x,feasible=True,
+                 evaluation=scores[x]+affect.goal_bias(snapshots[x],x)
+                 +(inert if x==s['goal'] else 0))
+            for x in scores],goal)
     affect.record(w,k,'life_goal',baseline,goal)
     affect.consume(w,k)
     detail={}
@@ -139,7 +147,7 @@ def act(w,k,api):
             s['hobbies'][hobby]=s['hobbies'].get(hobby,0)+1;success=True
     elif goal=='security':
         # Budget planning uses time but creates no fictitious earnings.
-        success=not a['arrears'] and api.amount(w,k)>=a['finances']['annual_expenses']*25
+        success=not a['arrears'] and api.amount(w,k)>=money_units.quarterly_cents(a['finances']['annual_expenses'])
     else:success=True
     goal_inertia.after(s,changed,success)
     n[goal]=api.clamp(n[goal]-(.30 if success else .04))

@@ -21,6 +21,14 @@ class Rules(unittest.TestCase):
         self.assertEqual(nr.parts('ミラ・ヴァルド〔三世〕'),['ミラ','ヴァルド'])
     def test_default_is_off(self):
         self.assertFalse(nr.on({}))
+        # A-05: the environment no longer switches the rules; the
+        # condition lives in the world itself.
+        os.environ['CIVCHAT_NAMING_RULES']='1'
+        try:
+            self.assertFalse(nr.on({}))
+        finally:
+            os.environ.pop('CIVCHAT_NAMING_RULES',None)
+        self.assertTrue(nr.on({'naming_rules':1}))
         self.assertFalse(any('〔' in n for n in run('東方その他',90)))
     def test_deterministic(self):
         self.assertEqual(run('東方その他',60,naming_rules=1),run('東方その他',60,naming_rules=1))

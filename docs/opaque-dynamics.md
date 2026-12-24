@@ -42,7 +42,7 @@
 命名・仮説などは `opaque_phenomenon` として観測専用の解釈に保存する。
 同名の現象でも効果や親を変更しない。創発起源のハッシュにも含めない。
 
-    python run.py advance --start year0 --out /tmp/opaque-dyn --opaque-dynamics --phase off --annual-review off --years 3
+    python run.py advance --start year0 --out /tmp/opaque-dyn --opaque-dynamics --experimental --phase off --annual-review off --years 3
     python run.py events --run /tmp/opaque-dyn --kind opaque_phenomenon_created --limit 10
     python run.py opaque-lineage --run /tmp/opaque-dyn --id OP:...
     python run.py interpret --run /tmp/opaque-dyn --kind opaque_phenomenon --id OP:... --field hypothesis --value '仮説' --evidence event:123

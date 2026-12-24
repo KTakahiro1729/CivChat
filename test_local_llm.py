@@ -84,6 +84,59 @@ class Generate(unittest.TestCase):
         self.assertTrue(all(set(r) == {'no_idea'} for r in rows))
 
 
+class ServerIdentity(unittest.TestCase):
+    def _server(self, port):
+        cfg = local_llm.resolve_config()
+        cfg = dict(cfg, port=port)
+        return local_llm.Server(cfg)
+
+    def test_port_already_serving_health_is_not_accepted(self):
+        import http.server, threading
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(http.HTTPStatus.OK); self.end_headers()
+            def log_message(self, *args):
+                pass
+        httpd = http.server.HTTPServer(('127.0.0.1', False), Handler)
+        _, port = httpd.server_address
+        t = threading.Thread(target=httpd.serve_forever, daemon=True); t.start()
+        try:
+            with self.assertRaises(ValueError):
+                self._server(port).__enter__()
+        finally:
+            httpd.shutdown()
+
+    def test_generate_collects_communication_errors(self):
+        class Fake:
+            def chat(self, messages, **kw):
+                raise ConnectionError('down')
+        errors = []
+        self.assertIsNone(local_llm.generate(Fake(), {'id': '1'}, errors=errors))
+        self.assertEqual(len(errors), local_llm.ATTEMPTS)
+        self.assertIn('down', errors[0])
+
+
+class AutoProposeLocalFailure(unittest.TestCase):
+    def test_local_communication_failure_stops_and_is_recorded(self):
+        class FakeServer:
+            def __enter__(self): return self
+            def __exit__(self, *exc): return False
+            def chat(self, messages, **kw): raise ConnectionError('down')
+        w = {'request': {'subject': {'id': '1'}}, 'requests': [make_q('1')],
+             'seed': 1, 'period': 1}
+        cfg = local_llm.resolve_config()
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            with mock.patch.object(local_llm, 'Server', lambda c: FakeServer()), \
+                 mock.patch.object(local_llm, 'check_available', lambda c: None):
+                with self.assertRaises(RuntimeError):
+                    local_llm.auto_propose(root, w, None, cfg)
+            import residuals
+            entries = residuals.failed_entries(root)
+            self.assertTrue(any(e['kind'] == 'generation_failed' for e in entries))
+            self.assertFalse(any(r.get('no_idea') for q in w['requests'] for r in []))
+
+
 class AutoProposeSkips(unittest.TestCase):
     def test_no_gate_or_no_targets_leaves_world_untouched(self):
         cfg = local_llm.resolve_config('/no/such/model.gguf', '/no/such/llama-server')

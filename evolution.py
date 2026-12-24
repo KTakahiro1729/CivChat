@@ -33,6 +33,31 @@ def path_for(rid):
     a,b=rid.split(':',1)
     if not a.isdecimal() or not b.isalnum():raise ValueError('invalid innovation id')
     return ROOT/f'i_{a}_{b}.py'
+def _migrate_saved_schema2(data):
+    """Bring a saved schema-2 rule set up to the current
+    settlement-subject form (large review 2026-12-21, finding
+    103). Before the labour-action removal, a labour settlement
+    subject was {'hours', 'action'}; the 'action' field was
+    validated but never read by settlement, and the current form
+    is {'hours'} only, so a rule file saved under schema 2 with
+    the old subject is rejected by causal_rules.validate as it
+    stands. The migration drops 'action' from labour subjects in
+    the loaded copy only: the file itself (and with it the
+    recorded sha256, which is over the file bytes) is untouched,
+    and the hours -- the part settlement actually uses -- are
+    preserved exactly. Any other subject shape is left alone and
+    still fails validation as before."""
+    import copy
+    data=copy.deepcopy(data)
+    for rule in data.get('rules',[]) if isinstance(data,dict) else []:
+        if not isinstance(rule,dict):continue
+        for ef in rule.get('effects',[]) or []:
+            if not isinstance(ef,dict):continue
+            subject=ef.get('subject')
+            if ef.get('denomination')=='labor' and isinstance(subject,dict) \
+                    and set(subject)=={'hours','action'}:
+                ef['subject']={'hours':subject['hours']}
+    return data
 def load_rule(rec):
     py=path_for(rec['id']);js=py.with_suffix('.json')
     path=py if rec.get('module')==py.name else js if rec.get('module')==js.name or (not py.exists() and js.exists()) else py
@@ -44,6 +69,7 @@ def load_rule(rec):
     if path.suffix=='.json':
         data=json.loads(path.read_text())
         if data.get('schema')==2:
+            data=_migrate_saved_schema2(data)
             causal_rules.validate(data)
             def run(w,p,rec,state,api,actor,contact_index=None):return causal_rules.run(w,p,rec,state,api,data,contact_index)
             run._civchat_schema2=True

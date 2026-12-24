@@ -17,7 +17,13 @@ def configure(w):
     w['structural_evolution_version']=VERSION
 
 def attention_index(items,k,ids,p,api,w):
-    """Eight high-weight places, two recent, two sampled from remaining actual members."""
+    """Eight high-weight places, two recent, two sampled from remaining actual members.
+
+    Declared scope of the cap: the 12 entries bound the attention
+    an actor can act on, not the cost of selecting them -- the
+    selection sorts the actor's full membership set first. The
+    computational-cost question belongs to the complexity work,
+    not to this capacity declaration."""
     ranked=sorted(set(ids),key=lambda f:(items[f]['members'][k]['weight'],f),reverse=True)
     if len(ranked)<=12:return ranked
     head=ranked[:8];rest=ranked[8:]
@@ -39,7 +45,16 @@ def prune_departures(g,p):
         g['departures']={k:v for k,v in g['departures'].items() if p-v['period']<8}
 
 def dissatisfied(g,p):
-    """A revealed failure of service or a recently rejected institutional change."""
+    """A revealed failure of service or a recently rejected institutional change.
+
+    The benefit test is institution-level by design: it reads the
+    institution's aggregate history (transfers / distributed over
+    the last three periods), so one member receiving a benefit is
+    enough to clear low_realized_benefit for the whole institution
+    even if every other member only paid in. It detects an
+    institution that serves nobody, not an institution that serves
+    its members unequally; per-member benefit is a different
+    measure and is not claimed here."""
     recent=g.get('history',[])[-3:]
     if g['dues']>0 and len(recent)==3 and all(not x['transfers'] and not x['distributed'] for x in recent):
         return 'low_realized_benefit'

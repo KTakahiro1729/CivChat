@@ -1,4 +1,5 @@
 """Local controlled mining research programme. No changes to the eight laws."""
+import money_units
 from dataclasses import replace, asdict
 from copy import deepcopy
 from fractions import Fraction as F
@@ -91,8 +92,8 @@ def run(w,p,*,pay,log,rng,live,make,study,api=None):
 
     # Preserve working capital and upcoming ordinary costs. Research budget is an
     # explicit fraction of own receipts and investment preference, not a subsidy.
-    reserve=a.get('due',0)+a.get('arrears',0)+round(a['finances']['annual_expenses']*20)
-    budget=max(0,min(w['money'][owner]-reserve,round(a['finances']['annual_receipts']*25*(.12+.15*a['preferences']['investment']))))
+    reserve=a.get('due',0)+a.get('arrears',0)+money_units.expense_reserve_cents(a['finances']['annual_expenses'],money_units.MINING_RESERVE_FRACTION)
+    budget=max(0,min(w['money'][owner]-reserve,round(money_units.quarterly_cents(a['finances']['annual_receipts'])*(.12+.15*a['preferences']['investment']))))
     def spend(n,category):
         nonlocal budget
         if n>budget or w['money'][owner]-n<reserve:return False
@@ -150,7 +151,9 @@ def run(w,p,*,pay,log,rng,live,make,study,api=None):
             if available and budget>=8000 and w['money'][owner]-8000>=reserve:
                 k=available[0];p.cash[owner]=w['money'][owner]//100
                 if p.repair(did,k,owner,w['actors'][k]['hours']):
-                    assert spend(8000,'repair');w['actors'][k]['hours']-=12
+                    paid=spend(8000,'repair')
+                    if not paid:raise AssertionError('repair spend failed')
+                    w['actors'][k]['hours']-=12
                     log(w,'mining_repair',actor=k,device=did)
             continue
         if p.down_until.get(did,0)>p.now:continue
@@ -208,7 +211,7 @@ def run(w,p,*,pay,log,rng,live,make,study,api=None):
                 start_events=len(p.events)
                 rec=p.observe(did,k,owner,Condition(target,chars))
                 if not rec.cost:break
-                assert spend(rec.cost*100,'observation')
+                if not spend(rec.cost*100,'observation'):raise AssertionError('observation spend failed')
                 actor['hours']-=h;allowance[k]-=h
                 w['physics_meta']['trials']+=1;w['device']['new_experiment_attempts']=w['physics_meta']['trials']
                 if evolved:lab['labor_history'][-1]['used']+=h
@@ -247,12 +250,16 @@ def run(w,p,*,pay,log,rng,live,make,study,api=None):
         if node.get('min_lead'):recent=[x for x in recent if x['lead']>=node['min_lead']*1.5**tech[axis]]
         distinct={x['target']:x for x in recent}
         if tech[axis]>=node['ceiling'] or len(distinct)<3 or not operators or a['hours']<40:continue
+        # Eligibility is decided before any payment or time is spent:
+        # workflow/inspection upgrades need a trial from period 49 on
+        # (new review B-11; this check used to run after spend(), so a
+        # failed condition left a paid, unrecorded attempt).
+        if axis in ('workflow','inspection') and not any(x['period']>=49 for x in distinct.values()):continue
         if not spend(cost*(1+tech[axis]),'prototype'):continue
         a['hours']-=40
         k=max(operators,key=lambda k:w['actors'][k]['skills']['research'])
         good=sum(x['realized'][0]=='高' for x in distinct.values())/len(distinct)
         ok=rng(w,f'lab-upgrade:{season}:{axis}:{tech[axis]}').random()<.25+.35*w['actors'][k]['skills']['research']+.25*good
-        if axis in ('workflow','inspection') and not any(x['period']>=49 for x in distinct.values()):continue
         if ok:tech[axis]+=1
         lab['upgrades'].append(dict(period=season+1,axis=axis,level=tech[axis],success=ok,evidence=len(distinct)))
         log(w,'mining_upgrade',actor=k,owner=owner,axis=axis,level=tech[axis],success=ok,evidence=len(distinct))

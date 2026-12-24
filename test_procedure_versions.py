@@ -266,6 +266,78 @@ class JudgeCfgFallback(unittest.TestCase):
         self.assertFalse(pv.judge(w, g, 99, 0.5))
 
 
+class DefaultThresholdHistory(unittest.TestCase):
+    """Finding 15: for a version-less period, judge() must use
+    the vote threshold in force at the motion's own period, not
+    the current cfg value. A motion judged at support 0.6 under
+    threshold 0.5 keeps that answer after the threshold is later
+    raised to 0.7."""
+
+    def test_season_end_snapshots_pin_past_periods(self):
+        w, g = make_world()
+        gov.settings(g)['vote_threshold'] = 0.5
+        w['period'] = 10
+        pv.season_end(w, None, None, None)
+        gov.settings(g)['vote_threshold'] = 0.7
+        w['period'] = 20
+        pv.season_end(w, None, None, None)
+        history = w['procedure_versions'][
+            'default_threshold_history']['a']
+        self.assertEqual(history, [
+            {'from_period': 11, 'vote_threshold': 0.5},
+            {'from_period': 21, 'vote_threshold': 0.7}])
+        # The past motion keeps its original answer...
+        self.assertEqual(
+            pv.effective_procedure(w, g, 15)['vote_threshold'], 0.5)
+        self.assertTrue(pv.judge(w, g, 15, 0.6))
+        # ...while a motion from after the change is judged at 0.7.
+        self.assertEqual(
+            pv.effective_procedure(w, g, 25)['vote_threshold'], 0.7)
+        self.assertFalse(pv.judge(w, g, 25, 0.6))
+        self.assertTrue(pv.judge(w, g, 25, 0.8))
+
+    def test_repeated_season_end_without_change_records_once(self):
+        w, g = make_world()
+        gov.settings(g)['vote_threshold'] = 0.5
+        w['period'] = 10
+        pv.season_end(w, None, None, None)
+        w['period'] = 11
+        pv.season_end(w, None, None, None)
+        self.assertEqual(len(w['procedure_versions'][
+            'default_threshold_history']['a']), 1)
+
+    def test_passed_threshold_motion_reconstructs_its_periods(self):
+        # No snapshots: the passed motion's own record (value and
+        # resolution period) still pins the periods it governs,
+        # even if the current cfg value has since moved again.
+        w, g = make_world()
+        gov.settings(g)['vote_threshold'] = 0.5
+        g['motions'] = [dict(field='vote_threshold', value=0.7,
+                             actor='01', origin='ordinary',
+                             period=11, status='passed',
+                             resolved=12)]
+        self.assertEqual(
+            pv.effective_procedure(w, g, 20)['vote_threshold'], 0.7)
+        self.assertFalse(pv.judge(w, g, 20, 0.6))
+        self.assertTrue(pv.judge(w, g, 20, 0.8))
+
+    def test_period_before_first_change_reads_previous_value(self):
+        # No snapshots and the only recorded change is after the
+        # period being re-judged: the threshold then was the value
+        # that change replaced, not the current cfg value.
+        w, g = make_world()
+        gov.settings(g)['vote_threshold'] = 0.7
+        g['motions'] = [dict(field='vote_threshold', value=0.7,
+                             previous_value=0.5,
+                             actor='01', origin='ordinary',
+                             period=11, status='passed',
+                             resolved=12)]
+        self.assertEqual(
+            pv.effective_procedure(w, g, 5)['vote_threshold'], 0.5)
+        self.assertTrue(pv.judge(w, g, 5, 0.6))
+        self.assertFalse(pv.judge(w, g, 20, 0.6))
+
+
 class StubRng:
     def __init__(self, value):
         self.value = value
@@ -354,6 +426,39 @@ class GovernanceConnection(unittest.TestCase):
         gov.vote(w, api, 'a', g)
         # 0.75 clears the cfg threshold (0.5) but not v1's 0.9.
         self.assertEqual(g['motions'][0]['status'], 'rejected')
+
+    def test_threshold_change_stamps_previous_value(self):
+        # Finding 15, governance side: a passed vote_threshold
+        # motion records the value it replaced, so periods before
+        # the first threshold snapshot can still be re-judged.
+        api = VoteApi({'01', '02', '03', '04'})
+        w, g = make_vote_world()
+        w['period'] = 11
+        g['motions'] = [dict(field='vote_threshold', value=0.7,
+                             actor='02', origin='ordinary',
+                             period=11, status='pending')]
+        gov.vote(w, api, 'a', g)
+        self.assertEqual(g['motions'][0]['status'], 'passed')
+        self.assertEqual(g['motions'][0]['previous_value'], 0.5)
+        self.assertEqual(gov.settings(g)['vote_threshold'], 0.7)
+        self.assertEqual(
+            pv.effective_procedure(w, g, 5)['vote_threshold'], 0.5)
+        self.assertTrue(pv.judge(w, g, 5, 0.6))
+        self.assertFalse(pv.judge(w, g, 13, 0.6))
+
+    def test_threshold_changes_at_boundary_stamp_in_order(self):
+        api = VoteApi({'01', '02', '03', '04'})
+        w, g = make_vote_world(boundary_on=True)
+        w['period'] = 11
+        g['motions'] = [
+            dict(field='vote_threshold', value=0.7, actor='02',
+                 origin='ordinary', period=11, status='pending'),
+            dict(field='vote_threshold', value=0.8, actor='02',
+                 origin='ordinary', period=11, status='pending')]
+        gov.vote(w, api, 'a', g)
+        self.assertEqual(
+            [m['previous_value'] for m in g['motions']], [0.5, 0.7])
+        self.assertEqual(gov.settings(g)['vote_threshold'], 0.8)
 
     def test_same_motion_passes_without_a_version(self):
         api = VoteApi({'01', '02', '03'})
@@ -550,8 +655,25 @@ class MergeProcedure(unittest.TestCase):
         evidence = b['close_evidence']
         self.assertEqual([v['threshold'] for v in evidence['votes']],
                          [0.6, 0.6])
-        self.assertEqual([v['yes'] for v in evidence['votes']], [2, 3])
+        # Evidence is recorded on b (self), so b's vote comes first.
+        self.assertEqual([v['yes'] for v in evidence['votes']], [3, 2])
         self.assertTrue(gov.judge_merge(evidence))
+
+    def test_merge_not_policy_equal_when_only_one_has_version(self):
+        # Finding 95: cfg matches on both sides, but b alone has an
+        # in-force procedure version (threshold 0.6), so the pair
+        # is not policy-identical and must not merge as duplicates,
+        # even though both seeded votes would pass (2/3 and 3/4).
+        w, a, b = make_merge_world()
+        w['period'] = -1
+        stances.apply_stance(w, b, {
+            'action': 'adopt', 'type': 'procedure',
+            'content': {'vote_threshold': 0.6}}, 0.5)
+        w['period'] = 0
+        gov.evolve(w, e)
+        self.assertEqual(b.get('status', 'active'), 'active')
+        self.assertNotIn('close_evidence', b)
+        self.assertEqual(len(a['members']), 3)
 
     def test_merge_without_version_keeps_cfg_threshold(self):
         w, a, b = make_merge_world()

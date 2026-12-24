@@ -1,6 +1,8 @@
 """Branch-local, observed artifact dependencies. No global technology unlock."""
 import re
 
+import econ_base
+
 INSTRUCTION = ('functional_artifacts は発案時点に本人が知る実在の成果物。'
                '必要なら schema 2 の各 rule に artifact_inputs=[{"source":"創発ID","kind":"品種"}] を指定できる。'
                '実践者がその成果物を所有・取得している場合にだけ実行される。'
@@ -42,7 +44,8 @@ def validate_origin(w,q,rows):
         raise ValueError('artifact dependency not known at innovation origin')
 
 def access(a,k,oid,o):
-    return a.get('inventory',{}).get(oid,0)>0 or (o['owner']==k and o['units']>0)
+    parts=econ_base.holding_parts(a,k,o)
+    return parts['inventory']>0 or parts['owner_stock']>0
 
 def view(w,k):
     a=w['actors'][k];slots={};out=[]

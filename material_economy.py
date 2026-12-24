@@ -15,6 +15,10 @@ Reading notes (fixed 2026-12-20, large-review package 3 #19/#20):
   nothing while labour is unchanged. Do not read a capacity increase as a
   realised production increase (or as technical progress) without checking
   it against the labour ceiling.
+- Zero initial capacity: where a region's initial capacity for a
+  commodity is zero, baseline() uses the current capacity as the
+  labour-scaling base, so equipment investment can start production
+  there (large-review pointer 185).
 """
 from collections import deque
 from copy import deepcopy
@@ -68,7 +72,11 @@ def configure(w,scenario=None):
         size=min(regions[a]['initial_population'],regions[b]['initial_population'])
         caps={k:size*NEED[k]*2//distance for k in COMMODITIES}
         key=(a,b)
-        routes[key]={k:max(routes.get(key,{}).get(k,0),caps[k]) for k in COMMODITIES}
+        # Separate routes between the same pair of regions are
+        # separate freight capacity: their caps add up instead of
+        # collapsing to the largest one (large-review pointer 189;
+        # user decision 2026-12-21: sum the capacities).
+        routes[key]={k:routes.get(key,{}).get(k,0)+caps[k] for k in COMMODITIES}
     route_rows=[dict(regions=list(pair),capacity=caps) for pair,caps in sorted(routes.items())]
     shocks=[];closures=[]
     for rows,dest,keys in (
@@ -137,7 +145,12 @@ def match(s,commodity,period,surplus,deficit):
 
 def baseline(s,r,capacity,labor,p):
     state=s['regions'][r]
-    output={k:min(capacity[k],state['initial_capacity'][k]*labor*2//max(1,state['initial_labor'])) for k in COMMODITIES}
+    # A commodity whose initial capacity is zero uses the current
+    # capacity as the labour-scaling base: with the initial value as
+    # the base, production there would stay zero for ever, however
+    # much equipment investment added (large-review pointer 185).
+    # Commodities with a positive initial capacity are unchanged.
+    output={k:min(capacity[k],(state['initial_capacity'][k] or capacity[k])*labor*2//max(1,state['initial_labor'])) for k in COMMODITIES}
     for x in s['shocks']:
         if x['region']==r and x['start_period']<=p<=x['end_period']:
             k=x['commodity'];output[k]=output[k]*x['bps']//10000

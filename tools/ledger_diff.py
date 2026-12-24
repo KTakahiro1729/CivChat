@@ -4,16 +4,19 @@ Goal: when a new module-level constant or fixed enumeration appears in
 the code without being recorded, CI should see it as a diff instead of
 the assumptions ledger silently falling behind the code.
 
-Method (first step): an inventory of the module-level constants that
-existed when the check was introduced is committed as
-``docs/assumptions_constant_inventory.json``.  A constant is "known"
-when it is either in that inventory or named by a symbol anchor in
-``docs/assumptions_ledger.json``.  ``scan()`` walks the top-level
-``*.py`` modules with ``ast`` (nothing is imported or executed) and
-collects module-level ``UPPER_CASE`` assignments whose value is a
-literal (scalar, or a list/tuple/set/dict built from literals).
-``uncovered()`` returns the constants that are neither in the
-inventory nor anchored in the ledger: those are the diff to review.
+Method: an inventory of the module-level constants, with their
+values, is committed as ``docs/assumptions_constant_inventory.json``.
+``scan()`` walks the top-level ``*.py`` modules with ``ast`` (nothing
+is imported or executed) and collects module-level ``UPPER_CASE``
+assignments whose value is a literal (scalar, or a list/tuple/set/
+dict built from literals).  ``uncovered()`` returns the constants
+that are absent from the inventory or whose value differs from
+every inventoried value under that name: those are the diff to
+review.  Matching by name alone missed value changes (F-09).  A
+symbol anchor in ``docs/assumptions_ledger.json`` still covers a
+constant that has never been inventoried (the ledger entry is its
+registration), but once a value is inventoried, changing it is a
+diff even for an anchored name.
 
 Extension (audit problem 2, 2026-12-18): premises also live inside
 expressions -- a numeric literal in the right-hand side of an
@@ -22,8 +25,9 @@ inside a function.  ``scan_expression_numbers()`` collects, for every
 assignment whose value is not a pure literal, the numeric literals in
 the value expression, keyed by the assignment target's name (the
 anchor symbol for such a premise).  The inventory carries these
-names in its ``expressions`` section, and
-``uncovered_expressions()`` is the corresponding diff.
+names with their numbers in its ``expressions`` section, and
+``uncovered_expressions()`` is the corresponding diff: a changed
+number is a diff even when the name is already known (F-09).
 
 Usage:
     python3 tools/ledger_diff.py --write-inventory   # regenerate baseline
@@ -54,8 +58,37 @@ def _is_literal(node):
     return False
 
 
+def _canonical(value):
+    """JSON-able, type-tagged form of a literal value, so that e.g.
+    1, 1.0, True and '1' stay distinct in the inventory and a value
+    change is visible as a diff (F-09)."""
+    if isinstance(value, bool):
+        return {"type": "bool", "value": value}
+    if isinstance(value, int):
+        return {"type": "int", "value": value}
+    if isinstance(value, float):
+        return {"type": "float", "value": repr(value)}
+    if isinstance(value, str):
+        return {"type": "str", "value": value}
+    if value is None:
+        return {"type": "none", "value": None}
+    if isinstance(value, (list, tuple)):
+        return {"type": type(value).__name__,
+                "value": [_canonical(v) for v in value]}
+    if isinstance(value, (set, frozenset)):
+        items = sorted((_canonical(v) for v in value),
+                       key=lambda item: json.dumps(item, sort_keys=True))
+        return {"type": type(value).__name__, "value": items}
+    if isinstance(value, dict):
+        return {"type": "dict",
+                "value": [[_canonical(k), _canonical(v)]
+                          for k, v in value.items()]}
+    return {"type": type(value).__name__, "value": repr(value)}
+
+
 def scan_source(source):
-    """Return {name: lineno} for literal module-level constants in source."""
+    """Return {name: {'line': lineno, 'value': canonical}} for literal
+    module-level constants in source."""
     found = {}
     for node in ast.parse(source).body:
         targets, value = [], None
@@ -67,12 +100,15 @@ def scan_source(source):
             continue
         for target in targets:
             if isinstance(target, ast.Name) and CONST_NAME.match(target.id):
-                found[target.id] = node.lineno
+                found[target.id] = {
+                    "line": node.lineno,
+                    "value": _canonical(ast.literal_eval(value)),
+                }
     return found
 
 
 def scan_tree(base=BASE):
-    """Return {filename: {name: lineno}} for top-level modules under base."""
+    """Return {filename: {name: info}} for top-level modules under base."""
     result = {}
     for path in sorted(base.glob("*.py")):
         try:
@@ -145,9 +181,31 @@ def ledger_symbols(ledger_path=LEDGER):
     return symbols
 
 
+def _inventory_section(data, key):
+    """{filename: {name: baselined value}} from an inventory section.
+
+    Version 1 sections map each name to its value (constants) or its
+    numbers (expressions). A version 0 section is a plain name list;
+    its values are unknown (None) and only presence can be checked
+    until the inventory is regenerated.
+    """
+    section = {}
+    for filename, entries in data.get(key, {}).items():
+        if isinstance(entries, dict):
+            section[filename] = dict(entries)
+        else:
+            section[filename] = {name: None for name in entries}
+    return section
+
+
 def load_inventory(inventory_path=INVENTORY):
     data = json.loads(Path(inventory_path).read_text(encoding="utf-8"))
     return {name for names in data["constants"].values() for name in names}
+
+
+def load_inventory_values(inventory_path=INVENTORY):
+    data = json.loads(Path(inventory_path).read_text(encoding="utf-8"))
+    return _inventory_section(data, "constants")
 
 
 def load_inventory_expressions(inventory_path=INVENTORY):
@@ -156,12 +214,45 @@ def load_inventory_expressions(inventory_path=INVENTORY):
             for name in names}
 
 
+def load_inventory_expression_numbers(inventory_path=INVENTORY):
+    data = json.loads(Path(inventory_path).read_text(encoding="utf-8"))
+    return _inventory_section(data, "expressions")
+
+
+def _baselined_values(section):
+    """{name: [baselined values]} flattened over files. Matching has
+    always been by name across the tree (the ledger anchor is a bare
+    symbol); F-09 adds the value to that match."""
+    values = {}
+    for entries in section.values():
+        for name, value in entries.items():
+            values.setdefault(name, []).append(value)
+    return values
+
+
+def _anchored(ledger_path):
+    try:
+        return ledger_symbols(ledger_path)
+    except (OSError, ValueError, KeyError):
+        return set()
+
+
 def uncovered(base=BASE, ledger_path=LEDGER, inventory_path=INVENTORY):
-    """Constants present in code but in neither inventory nor ledger."""
-    known = load_inventory(inventory_path) | ledger_symbols(ledger_path)
+    """Constants absent from the inventory, or whose value differs
+    from every inventoried value under that name (F-09)."""
+    baselined = _baselined_values(load_inventory_values(inventory_path))
+    anchored = _anchored(ledger_path)
     diff = {}
     for filename, constants in scan_tree(base).items():
-        new = {name: line for name, line in constants.items() if name not in known}
+        new = {}
+        for name, info in constants.items():
+            if name not in baselined:
+                if name not in anchored:
+                    new[name] = {**info, "reason": "new"}
+            elif info["value"] not in baselined[name] \
+                    and None not in baselined[name]:
+                new[name] = {**info, "reason": "value changed",
+                             "inventory_values": baselined[name]}
         if new:
             diff[filename] = new
     return diff
@@ -169,14 +260,23 @@ def uncovered(base=BASE, ledger_path=LEDGER, inventory_path=INVENTORY):
 
 def uncovered_expressions(base=BASE, ledger_path=LEDGER,
                           inventory_path=INVENTORY):
-    """Expression assignments carrying numeric literals that are in
-    neither the inventory's expressions section nor the ledger."""
-    known = load_inventory_expressions(inventory_path) \
-        | ledger_symbols(ledger_path)
+    """Expression assignments absent from the inventory's expressions
+    section, or whose numbers differ from every inventoried number
+    list under that name (F-09)."""
+    baselined = _baselined_values(
+        load_inventory_expression_numbers(inventory_path))
+    anchored = _anchored(ledger_path)
     diff = {}
     for filename, expressions in scan_expression_tree(base).items():
-        new = {name: info for name, info in expressions.items()
-               if name not in known}
+        new = {}
+        for name, info in expressions.items():
+            if name not in baselined:
+                if name not in anchored:
+                    new[name] = {**info, "reason": "new"}
+            elif info["numbers"] not in baselined[name] \
+                    and None not in baselined[name]:
+                new[name] = {**info, "reason": "value changed",
+                             "inventory_numbers": baselined[name]}
         if new:
             diff[filename] = new
     return diff
@@ -186,17 +286,24 @@ def write_inventory(base=BASE, inventory_path=INVENTORY):
     scanned = scan_tree(base)
     expressions = scan_expression_tree(base)
     data = {
-        "version": 0,
-        "source": "tools/ledger_diff.py scan of module-level literal constants "
-                  "at T2 introduction (plan section 1.9, unit T2). Constants "
-                  "anchored in docs/assumptions_ledger.json are covered by the "
-                  "ledger instead and may be absent here. The expressions "
-                  "section (added 2026-12-18, audit problem 2) baselines the "
-                  "assignment targets whose value expressions carry numeric "
-                  "literals at the extension's introduction.",
-        "constants": {name: sorted(names) for name, names in scanned.items()},
-        "expressions": {name: sorted(names)
-                        for name, names in expressions.items()},
+        "version": 1,
+        "source": "tools/ledger_diff.py scan of module-level literal "
+                  "constants with their values, and of numeric literals "
+                  "in assignment expressions with their numbers "
+                  "(version 1, F-09: name-only matching missed value "
+                  "changes). Regenerating this file is the registration "
+                  "step for a new or changed premise that is not "
+                  "anchored in docs/assumptions_ledger.json.",
+        "constants": {
+            filename: {name: info["value"]
+                       for name, info in sorted(constants.items())}
+            for filename, constants in scanned.items()
+        },
+        "expressions": {
+            filename: {name: info["numbers"]
+                       for name, info in sorted(exprs.items())}
+            for filename, exprs in expressions.items()
+        },
     }
     Path(inventory_path).write_text(
         json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True) + "\n",
@@ -216,11 +323,17 @@ if __name__ == "__main__":
         diff_expr = uncovered_expressions()
         if diff or diff_expr:
             for filename, constants in diff.items():
-                for name, line in sorted(constants.items()):
-                    print(f"{filename}:{line}: {name} is not in the ledger or inventory")
+                for name, info in sorted(constants.items()):
+                    print(f"{filename}:{info['line']}: {name} "
+                          f"({info['reason']}) is not baselined in the "
+                          "inventory; register it with --write-inventory "
+                          "after reviewing the premise")
             for filename, expressions in diff_expr.items():
                 for name, info in sorted(expressions.items()):
-                    print(f"{filename}:{info['line']}: {name} (expression numbers "
-                          f"{info['numbers']}) is not in the ledger or inventory")
+                    print(f"{filename}:{info['line']}: {name} (expression "
+                          f"numbers {info['numbers']}, {info['reason']}) "
+                          "is not baselined in the inventory; register "
+                          "it with --write-inventory after reviewing "
+                          "the premise")
             sys.exit(1)
         print("no uncovered constants or expression numbers")

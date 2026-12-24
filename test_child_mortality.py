@@ -11,8 +11,11 @@ class ChildMortality(unittest.TestCase):
     def test_hazard_by_age(self):self.assertEqual([cmo.chance(a) for a in (0,1,4,5,17)],[.05,.015,.015,.004,.004])
     def test_death_marks_child_and_mourns_parents(self):
         w=self.w;c=w['children'][self.cid];called=[]
-        out=self.kill(mourn=called.append);self.assertEqual(out['R'],sum(out.values()))
+        out=self.kill(mourn=lambda carers,dead=None:called.append((carers,dead)));self.assertEqual(out['R'],sum(out.values()))
         self.assertTrue(c['adult']);self.assertEqual(c['died'],3);self.assertTrue(called)
+        # The mourning callback receives the dead minor's id so the
+        # parents' mourning record can name its cause.
+        self.assertEqual(called[0][1],self.cid)
         self.assertEqual(w['money'][self.cid],0)
         self.assertEqual(self.kill(),{}) # not killed twice
     def test_dead_minor_not_counted(self):

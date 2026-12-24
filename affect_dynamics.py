@@ -68,6 +68,11 @@ def sources(w,k):
 def ingest(w,row):
     if not enabled(w) or row.get('context',{}).get('awareness')=='unverified':return
     k=row['actor'];v=own(w,k);old=w.setdefault('affect_state',{}).get(k,{})
+    # Pre-update vector, kept only for the change trace below. The causal
+    # update keeps using v (which the rapid-suppression branch may rewrite);
+    # the trace must diff against this pre-update value so that suppression
+    # itself is recorded as part of the change instead of dropping out.
+    v_before=v
     # No semantic link to the triggering event or its participants. Opposite
     # feelings can cancel; intensity scales influence, not certainty.
     # M2 readout connection (2026-12-20): in a world carrying the
@@ -117,7 +122,7 @@ def ingest(w,row):
         phenomena.affect_source(w,row,coeff,engine)
     if w.get('affect_trace_version',0)>=1:
         new=w['affect_state'][k]['vector']
-        diffs=[abs(new[d]-v[d]) for d in DIMS]
+        diffs=[abs(new[d]-v_before[d]) for d in DIMS]
         delta=max(diffs)
         cfg=w.get('affect_trace')
         threshold=cfg.get('threshold',0.2) if isinstance(cfg,dict) else 0.2
@@ -163,12 +168,31 @@ def acceptance_bias(v):
 def performance_bias(v,name):
     # A small temporary execution effect; no intrinsic learning-rate change.
     return limit(.055*v['focus']+.025*v['drive']-.018*v['rest'],.08)
+def _sample_draw(w,kind,n):
+    # Deterministic draw for sample retention, keyed off the world seed
+    # in its own key space: it consumes none of the causal RNG streams.
+    import hashlib
+    key=f"{w.get('seed')}:affect-sample:{w['period']}:{kind}:{n}"
+    return int.from_bytes(hashlib.sha256(key.encode()).digest()[:8],'big')/2**64
 def record(w,k,kind,before,after,source_ids=None,**detail):
+    """Record one affect effect under kind.
+
+    counts[kind] counts record() calls, i.e. field updates, not
+    encounters or cases: a single encounter can record several kinds
+    or fields (see relationship()). Read counts as update counts.
+    samples[kind] keeps up to 8 cases per period by reservoir
+    sampling over the period's call sequence, so the kept cases are
+    not fixed to the first callers of the period.
+    """
     if not enabled(w) or before==after:return
     p=str(w['period']+1);b=w.setdefault('affect_effects',{}).setdefault(p,dict(counts={},samples={}))
     b['counts'][kind]=b['counts'].get(kind,0)+1
     samples=b['samples'].setdefault(kind,[])
-    if len(samples)<8:samples.append(dict(actor=k,kind=kind,before=before,after=after,affect=list(sources(w,k) if source_ids is None else source_ids),**detail))
+    row=dict(actor=k,kind=kind,before=before,after=after,affect=list(sources(w,k) if source_ids is None else source_ids),**detail)
+    if len(samples)<8:samples.append(row)
+    else:
+        j=int(_sample_draw(w,kind,b['counts'][kind])*b['counts'][kind])
+        if j<8:samples[j]=row
 def relationship(w,k,j,other,source_ids,accepted,api):
     # Directed reactions to displayed conduct during a real encounter, never
     # retroactively assigning an emotion's motive or target.
@@ -182,13 +206,24 @@ def relationship(w,k,j,other,source_ids,accepted,api):
         old=t[field];new=api.clamp(old+delta)
         if abs(new-old)<.0001:continue
         t[field]=new;record(w,j,'relationship',round(old,5),round(new,5),peer=k,field=field,accepted=accepted,source_ids=source_ids)
+def _thin(rows,cap=8):
+    # Evenly spaced thinning: keeps cases from across the whole span
+    # instead of the first callers of the first periods.
+    if len(rows)<=cap:return rows
+    step=len(rows)/cap
+    return [rows[int(i*step)] for i in range(cap)]
 def report(w,period,span=1):
     counts=Counter();samples={}
     for p in range(max(1,period-span+1),period+1):
         b=w.get('affect_effects',{}).get(str(p),{})
         counts.update(b.get('counts',{}))
-        for k,rows in b.get('samples',{}).items():samples.setdefault(k,[]).extend(rows[:4])
-    return dict(counts=dict(counts),samples=deepcopy({k:v[:8] for k,v in samples.items()}),active_subjects=sum(max(abs(x) for x in snapshot(w,k).values())>=.005 for k in w.get('affect_state',{}) if w['actors'].get(k,{}).get('alive',False)))
+        for k,rows in b.get('samples',{}).items():samples.setdefault(k,[]).extend(rows)
+    # Active subjects are counted over the union of affect_state and
+    # mourning keys: snapshot() adds the mourning vector even when the
+    # personal state was consumed away, so a subject carried only by
+    # mourning is still affectively active and must be counted.
+    subjects=set(w.get('affect_state',{}))|set(w.get('mourning',{}))
+    return dict(counts=dict(counts),samples=deepcopy({k:_thin(v) for k,v in samples.items()}),active_subjects=sum(max(abs(x) for x in snapshot(w,k).values())>=.005 for k in subjects if w['actors'].get(k,{}).get('alive',False)))
 
 def decision_snapshots(w,k,activities):
     """Read once during a single decision; never cache across mutations."""
@@ -214,7 +249,15 @@ def decision_snapshot(w,k,**context):
     return {d:limit(v[d]+b[d],1.) for d in DIMS}
 
 def record_snapshots(w):
-    """Call at period end before incrementing w['period'] to match season events at w['period']+1."""
+    """Call at period end before incrementing w['period'] to match season events at w['period']+1.
+
+    This records the observation snapshot (own state plus mourning)
+    on purpose. It deliberately differs from decision_snapshot(),
+    which additionally folds in attribution and social-phenomena
+    biases: the recorded series measures the person's persistent
+    affect, not the full input to any single decision. Do not read
+    the recorded snapshots as a complete explanation of behaviour.
+    """
     if not enabled(w):return
     season=w['period']+1
     rows={}

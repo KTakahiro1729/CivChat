@@ -1,14 +1,15 @@
 """Seasonal runner. Only engine.py advances the simulation."""
-import argparse,json,shutil,tempfile,time
+import argparse,json,os,shutil,tempfile,time
 from collections import Counter
 from pathlib import Path
 import engine as e
+import econ_base
 
 LABELS={'tool':'仕事用の設備を作り、自分で使う','teach':'作業の教材を作り、人と交流する','hold':'新規活動は見送って資金と時間を温存'}
 def view(w,q):
     a=w['actors'][q['actor']]
     tool=any(w['objects'][i]['kind']=='equipment' and
-        (a.get('inventory',{}).get(i,0)>0 or (w['objects'][i]['owner']==q['actor'] and w['objects'][i]['units']>0))
+        econ_base.has_holding(w,q['actor'],i,include_borrowed=False)
         for i in a['known_objects'])
     return {'職業':a.get('occupation') or a['name'],'手持ちソル':w['money'][q['actor']]/100,
         '未払ソル':a['arrears']/100,'設備あり':tool,
@@ -67,6 +68,12 @@ def step(w,p,port=None,replay=None,enabled=True):
     e.audit(w,p)
     return p,decisions
 
+def _sync_dir(path):
+    if hasattr(os,'O_DIRECTORY'):
+        fd=os.open(path,os.O_RDONLY|os.O_DIRECTORY)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+
 def commit(root,w,p,rows):
     path=root/('season-%06d'%w['period'])
     tmp=Path(tempfile.mkdtemp(prefix='.stage-',dir=root))
@@ -74,11 +81,22 @@ def commit(root,w,p,rows):
         e.save(tmp/'world.json',w)
         if p:p.export(tmp/'physics')
         e.save(tmp/'decisions.json',rows)
+        # Durability, matching play.commit: fsync every staged file and
+        # the staging directory before the rename, and fsync the run
+        # directory after the rename and after LATEST is replaced (E-14).
+        for file in tmp.rglob('*'):
+            if file.is_file():
+                with file.open('rb') as stream:os.fsync(stream.fileno())
+        _sync_dir(tmp)
         tmp.rename(path)
-        latest=root/'LATEST.tmp';latest.write_text(path.name);latest.replace(root/'LATEST')
+        _sync_dir(root)
+        latest=root/'LATEST.tmp';latest.write_text(path.name)
+        with latest.open('rb') as stream:os.fsync(stream.fileno())
+        latest.replace(root/'LATEST')
+        _sync_dir(root)
     finally:
         if tmp.exists():shutil.rmtree(tmp)
-    
+
 
 def main():
     ap=argparse.ArgumentParser()
@@ -87,9 +105,10 @@ def main():
     ap.add_argument('--seed',type=int,default=40001)
     ap.add_argument('--actors',type=int,default=1000)
     ap.add_argument('--seasons',type=int,default=4)
-    ap.add_argument('--replay',type=Path,default=Path(__file__).resolve().parent/'examples/choices.json')
+    ap.add_argument('--replay',type=Path,default=None)
     args=ap.parse_args()
     if args.seasons<1:ap.error('seasons must be positive')
+    if args.mode=='replay' and args.replay is None:ap.error('--mode replay requires --replay <file>')
     root=args.run.resolve()
     root.mkdir(exist_ok=True,parents=True)
     if (root/'LATEST').exists():

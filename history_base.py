@@ -116,6 +116,8 @@ def motion_id(institution_id, index):
 
 def find_motion(w, mid):
     """Resolve a motion id to (institution_id, index, row) or None."""
+    if not isinstance(mid, str):
+        return None
     for rid, g in w.get('institutions', {}).items():
         prefix = f'{rid}:M'
         if not mid.startswith(prefix):
@@ -157,6 +159,20 @@ def validate_ref_shape(ref):
         raise ValueError(f"unknown ref type: {ref.get('type')!r}")
     if ref.get('lineage') != LINEAGES[ref['type']]:
         raise ValueError('ref lineage does not match its type')
+    if 'target' not in ref:
+        raise ValueError('ref target is required')
+    target = ref['target']
+    if ref['target_kind'] == 'event':
+        if type(target) is not int:
+            raise ValueError('event ref target must be an event id (int)')
+    elif ref['target_kind'] in ('motion', 'history', 'obligation'):
+        if not isinstance(target, str):
+            raise ValueError(
+                f"{ref['target_kind']} ref target must be a string")
+    elif ref['target_kind'] == 'hypothesis':
+        if isinstance(target, bool) or not isinstance(target, (str, int)):
+            raise ValueError(
+                'hypothesis ref target must be a string or int id')
     if 'weight' in ref and not isinstance(ref['weight'], (int, float)):
         raise ValueError('ref weight must be a number')
     if 'path' in ref and not isinstance(ref['path'], str):
@@ -170,9 +186,16 @@ def ref_errors(w, ref, period):
     A ref is sound when its target exists and is not dated after `period`
     (no future refs, no dangling refs). Events that have rotated out of
     the in-memory window are checked against event_seq only; their period
-    is then taken from the journal by readers that need it.
+    is then taken from the journal by readers that need it (see
+    ref_unverifiable for the checks that stop short). A malformed ref
+    (bad shape, missing or mistyped target) is reported as an error
+    string rather than raising, so audits over stored refs -- including
+    legacy or damaged ones -- end in a report, not an exception.
     """
-    validate_ref_shape(ref)
+    try:
+        validate_ref_shape(ref)
+    except ValueError as exc:
+        return [f'malformed ref: {exc}']
     kind, target = ref['target_kind'], ref['target']
     if kind == 'event':
         if not isinstance(target, int) or target < 1:
@@ -205,10 +228,31 @@ def ref_errors(w, ref, period):
             return ['obligation ref target must be a contract id string']
         recorded = w.get('econ_obligations', {}).get(target)
         if recorded is not None:
-            if recorded.get('period', 0) > period:
+            established = recorded.get('period', 0)
+            # A record written or migrated later than the contract
+            # itself must not move the contract's establishment
+            # forward: when the issue event is still held, its period
+            # is the establishment (review3 G1 #54).
+            for event in w.get('events', []):
+                if event.get('kind') == 'contract_issued' \
+                        and event.get('contract') == target:
+                    established = event.get('period', established)
+                    break
+            if established > period:
                 return ['obligation ref points to a later period']
             return []
         if target in w.get('contracts', {}):
+            row = w['contracts'][target]
+            due = row.get('due') if isinstance(row, dict) else None
+            # Contract rows carry no creation period, only due. The
+            # establishing event is dated due - term, with term
+            # bounded to 1..40 by contracts.issue / contracts.cash_loan,
+            # so a contract cannot have existed before due - 40; a ref
+            # dated earlier is provably a future ref. Anything later
+            # is accepted: the exact creation period is not
+            # recoverable from the row alone.
+            if type(due) is int and period < due - 40:
+                return ['obligation ref points to a later period']
             return []
         return ['obligation ref target does not exist']
     # history: target is '<institution_id>:<period>'
@@ -226,11 +270,51 @@ def ref_errors(w, ref, period):
 
 
 def check_refs(w, refs, period):
-    """All soundness errors for a ref list (empty list means 100% sound)."""
+    """All soundness errors for a ref list.
+
+    An empty list means no error was detected -- not that every ref was
+    fully verified. Refs to events that have rotated out of the
+    in-memory window are checked against event_seq only; use
+    unverifiable_refs to see which refs could not be fully checked.
+    """
     errors = []
     for ref in refs:
         errors.extend(ref_errors(w, ref, period))
     return errors
+
+
+def ref_unverifiable(w, ref):
+    """Aspects of one ref's soundness that cannot be checked at all.
+
+    Soundness itself is ref_errors' job; this reports where the check
+    has to stop short, so an audit can distinguish "verified sound"
+    from "no error detectable". Today that is exactly one case: an
+    event ref whose target has rotated out of the in-memory window is
+    checked against event_seq only, because the event's period is no
+    longer held in memory. Malformed refs and refs with soundness
+    errors yield [] here -- they are wrong, not unverifiable.
+    """
+    try:
+        validate_ref_shape(ref)
+    except ValueError:
+        return []
+    if ref['target_kind'] != 'event':
+        return []
+    target = ref['target']
+    if not 1 <= target <= w.get('event_seq', 0):
+        return []
+    if any(event.get('id') == target for event in w.get('events', [])):
+        return []
+    return ['event ref target has rotated out of the in-memory window; '
+            'its period was not checked']
+
+
+def unverifiable_refs(w, refs):
+    """All unverifiable aspects of a ref list (see ref_unverifiable)."""
+    out = []
+    for ref in refs:
+        out.extend(ref_unverifiable(w, ref))
+    return out
 
 
 def all_recorded_refs(w):

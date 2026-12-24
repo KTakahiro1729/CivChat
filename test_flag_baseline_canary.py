@@ -51,5 +51,79 @@ class CanarySetTest(unittest.TestCase):
                          {'prices'})
 
 
+def _row(name, world='w', events='e', kinds=None):
+    return dict(name=name, argv=[], period=4, gate='annual_review',
+                world_digest=world, events_digest=events, event_count=10,
+                event_kind_counts={'birth': 3} if kinds is None else kinds,
+                seconds=1.0)
+
+
+class SelectiveRecordTest(unittest.TestCase):
+    """F-02: a selective record must recompute every config and
+    refuse when a config outside --only no longer matches the golden."""
+
+    def _run_record(self, computed, golden, only):
+        import json as _json
+        import tempfile
+        import unittest.mock as mock
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        golden_path = Path(tmp.name) / 'golden.json'
+        golden_path.write_text(_json.dumps(golden), encoding='utf-8')
+        before = golden_path.read_text(encoding='utf-8')
+        with mock.patch.object(fb, 'compute_all',
+                               return_value=computed) as compute, \
+                mock.patch.object(fb, 'GOLDEN', golden_path):
+            rc = fb.do_record(only)
+        return rc, compute, golden_path, before
+
+    def test_selective_record_recomputes_all_configs(self):
+        names = fb.CONFIG_NAMES
+        computed = [_row(n, world=f'w-{n}', kinds={'birth': 3, 'x': 1})
+                    for n in names]
+        golden = [dict(r) for r in computed]
+        rc, compute, golden_path, _before = self._run_record(
+            computed, golden, {'base'})
+        self.assertEqual(rc, 0)
+        compute.assert_called_once_with(None)
+
+    def test_selective_record_refuses_out_of_scope_change(self):
+        names = fb.CONFIG_NAMES
+        computed = [_row(n, world=f'w-{n}', kinds={'birth': 3, 'x': 1})
+                    for n in names]
+        golden = [dict(r) for r in computed]
+        other = next(n for n in names if n != 'base')
+        golden_row = next(r for r in golden if r['name'] == other)
+        golden_row['world_digest'] = 'stale'
+        rc, compute, golden_path, before = self._run_record(
+            computed, golden, {'base'})
+        self.assertEqual(rc, 1)
+        self.assertEqual(golden_path.read_text(encoding='utf-8'), before)
+
+
+class EngagementTest(unittest.TestCase):
+    """F-11: a row identical to base shows no engagement evidence."""
+
+    def test_identical_to_base_is_a_problem(self):
+        rows = [_row('base'), _row('some_flag')]
+        problems = fb.engagement_problems(rows, 'test')
+        self.assertEqual(len(problems), 1)
+        self.assertIn('some_flag', problems[0])
+
+    def test_different_row_is_not_a_problem(self):
+        rows = [_row('base'),
+                _row('some_flag', world='other', kinds={'birth': 4})]
+        self.assertEqual(fb.engagement_problems(rows, 'test'), [])
+
+    def test_known_no_difference_exception(self):
+        rows = [_row('base'), _row('annual_review_on')]
+        self.assertEqual(fb.engagement_problems(rows, 'test'), [])
+
+    def test_missing_kind_counts_is_a_problem(self):
+        rows = [_row('base'), _row('some_flag', world='other', kinds={})]
+        problems = fb.engagement_problems(rows, 'test')
+        self.assertEqual(len(problems), 1)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -80,9 +80,7 @@ class MultiSeedTests(unittest.TestCase):
         self.assertEqual(aggregate, {
             'spec_hash': digest,
             'seed_selection': 'Fixed seeds',
-            'configuration': (
-                'baseline: phase via adaptive.configure, annual review off; conditions are labels only'
-            ),
+            'configuration': multi_seed.CONFIGURATION,
             'results': results,
         })
         canonical = json.dumps(results, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
@@ -90,6 +88,14 @@ class MultiSeedTests(unittest.TestCase):
         self.assertEqual(multi_seed.aggregate_digest(aggregate), expected_digest)
         self.assertEqual(multi_seed.aggregate_digest(dict(aggregate, spec_hash='other')),
                          expected_digest)
+
+    def test_unimplemented_condition_raises(self):
+        # F-05: a non-baseline condition must not silently run baseline.
+        with self.assertRaises(ValueError):
+            multi_seed.condition_settings('比較')
+        self.assertEqual(multi_seed.condition_settings('baseline'),
+                         dict(adaptive_phase='adaptive',
+                              development_cycle='off'))
 
     def test_execute_real_entry(self):
         self.spec['run_plan'].update(conditions=['baseline'], repetitions=1)

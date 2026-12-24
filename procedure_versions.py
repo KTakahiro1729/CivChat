@@ -59,6 +59,22 @@ governance settings are recorded, so judge() reproduces the
 conventional judgment for periods before any version existed;
 only an institution with no recorded settings falls back to the
 module default 0.5 (U-20).
+
+Default threshold over time (large review 2026-12-21, finding
+15): the cfg vote_threshold of a version-less period is itself
+changeable by ordinary motions, so reading the *current* cfg
+value would make the re-judgment of a past motion depend on
+later changes. The default threshold for a period is therefore
+read from recorded history, in this order: (1) the per-season
+snapshots season_end() appends to the state's
+'default_threshold_history' (the cfg value in force from the
+following period on); (2) the institution's passed
+vote_threshold motions, whose recorded resolution period and
+value reconstruct the changes (a period before the first such
+change reads that motion's recorded previous_value, which
+governance.vote stamps when the change passes); (3) only when
+neither record covers the period, the current cfg value (the U-20 reading,
+kept for worlds and periods that predate both records).
 """
 
 import stances
@@ -159,9 +175,10 @@ def effective_procedure(w, g, period):
     record in a strictly earlier period clears the in-force version
     from that point on (U-23), matching stances.current_stance,
     until a later adoption puts a new version in force. The
-    default's threshold is the institution's own cfg vote_threshold
-    when its governance settings are recorded (U-20); the module
-    default applies only when no settings are recorded."""
+    default's threshold is the one in force at `period`, read
+    from the recorded history by _default_threshold_at()
+    (finding 15); the current cfg value is only the last
+    fallback (U-20)."""
     in_force = None
     for record in _chain_records(w, g):
         if record['period'] >= period:
@@ -171,15 +188,87 @@ def effective_procedure(w, g, period):
         elif record['action'] == 'repeal':
             in_force = None
     if in_force is None:
-        cfg = (g.get('governance') or {}).get('vote_threshold')
-        threshold = cfg if isinstance(cfg, (int, float)) \
-            else DEFAULT_PROCEDURE['vote_threshold']
+        threshold = _default_threshold_at(w, g, period)
         return {'vote_threshold': threshold, 'source': 'default',
                 'version': None}
     return {'vote_threshold': in_force['content']['vote_threshold'],
             'review_cooldown': in_force['content'].get('review_cooldown'),
             'source': f'version:{in_force["version"]}',
             'version': in_force['version']}
+
+
+def _rid_for(w, g):
+    for rid, other in (w.get('institutions') or {}).items():
+        if other is g:
+            return rid
+    return None
+
+
+def _default_threshold_at(w, g, period):
+    """The default (version-less) vote threshold in force at
+    `period`, from recorded history rather than the current cfg
+    value (finding 15; see the module docstring for the order of
+    the records consulted). Pure read."""
+    state = w.get('procedure_versions') or {}
+    rid = _rid_for(w, g)
+    history = (state.get('default_threshold_history') or {}).get(
+        rid, []) if rid is not None else []
+    recorded = None
+    for entry in history:
+        if entry['from_period'] <= period:
+            recorded = entry['vote_threshold']
+        else:
+            break
+    if recorded is not None:
+        return recorded
+    # Passed vote_threshold motions reconstruct the changes for
+    # periods the snapshots do not cover: a change resolved in
+    # period r governs motions submitted in periods >= r (such a
+    # motion is judged in a round after r, by which time the
+    # change has been applied).
+    changed = None
+    before_first_change = None
+    for motion in g.get('motions', []):
+        if motion.get('field') != 'vote_threshold' \
+                or motion.get('status') != 'passed' \
+                or not isinstance(motion.get('value'), (int, float)):
+            continue
+        effective = motion.get('resolved', motion['period'] + 1)
+        if effective <= period:
+            changed = motion['value']
+        elif before_first_change is None and isinstance(
+                motion.get('previous_value'), (int, float)):
+            # No recorded change covers this period yet, so the
+            # threshold then was the value the first later change
+            # replaced (stamped by governance.vote, finding 15).
+            before_first_change = motion['previous_value']
+    if changed is not None:
+        return changed
+    if before_first_change is not None:
+        return before_first_change
+    cfg = (g.get('governance') or {}).get('vote_threshold')
+    return cfg if isinstance(cfg, (int, float)) \
+        else DEFAULT_PROCEDURE['vote_threshold']
+
+
+def _record_default_threshold(w, g, rid):
+    """Snapshot the institution's current default threshold as
+    in force from the next period on (finding 15). Called from
+    season_end(); appends only on a change, and a re-record for
+    the same boundary replaces the pending entry, so repeated
+    season ends without a threshold change change nothing."""
+    cfg = (g.get('governance') or {}).get('vote_threshold')
+    threshold = cfg if isinstance(cfg, (int, float)) \
+        else DEFAULT_PROCEDURE['vote_threshold']
+    state = _state(w)
+    history = state.setdefault('default_threshold_history', {}) \
+        .setdefault(rid, [])
+    from_period = w['period'] + 1
+    if history and history[-1]['from_period'] == from_period:
+        history[-1]['vote_threshold'] = threshold
+    elif not history or history[-1]['vote_threshold'] != threshold:
+        history.append({'from_period': from_period,
+                        'vote_threshold': threshold})
 
 
 def judge(w, g, motion_period, support_share, rid=None):
@@ -264,4 +353,5 @@ def season_end(w, rng, log, api):
     lost = []
     for rid in sorted(w.get('institutions', {})):
         lost += sync_archive(w, w['institutions'][rid], rid)
+        _record_default_threshold(w, w['institutions'][rid], rid)
     return {'archive_losses': len(lost)}

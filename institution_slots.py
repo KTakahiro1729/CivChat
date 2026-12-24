@@ -34,6 +34,8 @@ recognized authority is an institution-side classification act.
 The relation record itself is unchanged by the wiring.
 """
 
+from copy import deepcopy
+
 import econ_records
 
 SLOTS = ('membership', 'procedure', 'resources', 'records',
@@ -198,8 +200,11 @@ def record_relation(w, a, b, kind, note=''):
 
 
 def relations(w, institution=None):
+    # Deep copies: returning the stored row dicts would let a caller
+    # rewrite the recorded relations (and desync them from the econ
+    # record of the same act) by mutating a row (U-44).
     rows = w.get('institution_relations', [])
     if institution is None:
-        return list(rows)
-    return [row for row in rows
+        return deepcopy(rows)
+    return [deepcopy(row) for row in rows
             if row['a'] == institution or row['b'] == institution]

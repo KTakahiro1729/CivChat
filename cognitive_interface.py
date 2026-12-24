@@ -176,6 +176,13 @@ def trust_sweep(w, rng, log, api):
                 applied.append({'member': member, 'institution': rid,
                                 'period': season, 'bias': bias})
     state['applied'].extend(applied)
+    # Bounded retention (C-18): keep the most recent 4096 entries;
+    # the cumulative total stays available as applied_dropped +
+    # len(applied) (tools/n9a_axes reads it that way).
+    if len(state['applied']) > 4096:
+        dropped = len(state['applied']) - 4096
+        del state['applied'][:dropped]
+        state['applied_dropped'] = state.get('applied_dropped', 0) + dropped
     return {'trust_outcomes': learned, 'applied': len(applied)}
 
 

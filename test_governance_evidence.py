@@ -65,10 +65,10 @@ class GovernanceEvidence(unittest.TestCase):
         self.assertEqual(len(a['members']), 4)
         evidence = b['close_evidence']
         self.assertEqual(evidence, dict(
-            rule='overlap', period=1, other='b', members_self=3, members_other=4,
+            rule='overlap', period=1, other='a', members_self=4, members_other=3,
             common=3, common_min=2, overlap_ratio=1., overlap_threshold=.6,
             policy_equal=True, dues_self=10, dues_other=10,
-            votes=[dict(yes=2, total=3, threshold=.5), dict(yes=3, total=4, threshold=.5)],
+            votes=[dict(yes=3, total=4, threshold=.5), dict(yes=2, total=3, threshold=.5)],
             decision=True))
         self.assertTrue(gov.judge_merge(evidence))
 

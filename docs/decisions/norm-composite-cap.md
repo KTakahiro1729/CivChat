@@ -2,7 +2,7 @@
 
 対応 PR: #18
 Decision: optional env flag, default off (legacy behavior and existing saves unchanged).
-- `CIVCHAT_NORM_COMPOSITE_CAP=N` (`ordinary_innovation.combine_norms`): at most N composite norms (`norm:<hash>`, built from two practice norms) exist in `w['ordinary_norms']`. When a new composite arises at the cap, the least-held composite (oldest on ties) is evicted from the registry and from every live person's beliefs (`evict_composite`, event `ordinary_norm_forgotten`). Births continue, the count does not grow.
+- The composite-norm member cap in `ordinary_innovation.combine_norms` is fixed: 512 when structural evolution is on, otherwise 0 (D-05). It is not configurable: `CIVCHAT_NORM_COMPOSITE_CAP` is not read by any code and was removed from this guidance. At most that many composite norms (`norm:<hash>`, built from two practice norms) exist in `w['ordinary_norms']`. When a new composite arises at the cap, the least-held composite (oldest on ties) is evicted from the registry and from every live person's beliefs (`evict_composite`, event `ordinary_norm_forgotten`). Births continue, the count does not grow.
 - Considered and dropped: forgetting norms nobody holds for N years. Measured (seeds 40001-3, 10 years, no emergence): every registry norm has at least one live holder, so the rule removed 0-1 norms. Norm growth comes from held norms, not orphans.
 - Not touched: `practice:region:activity` norms. They are bounded by region x activity (about 100) but still grow slowly within 10 years (33-37 at year 10 with the cap vs 36-44 without; 10-12 at year 1).
 

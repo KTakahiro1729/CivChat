@@ -11,15 +11,20 @@ class RuntimeIndexes(unittest.TestCase):
                 pos=match.end()
                 while pos-start>chunks.MAX:
                     yield raw[start:start+chunks.MAX];start+=chunks.MAX
-                if pos-start>=chunks.MIN and hashlib.blake2s(raw[pos:pos+96],digest_size=2).digest()[0]==0:
+                if pos-start>=chunks.CHUNK_MIN and hashlib.blake2s(raw[pos:pos+96],digest_size=2).digest()[0]==0:
                     yield raw[start:pos];start=pos
             while len(raw)-start>chunks.MAX:
                 yield raw[start:start+chunks.MAX];start+=chunks.MAX
             if start<len(raw):yield raw[start:]
         raw=json.dumps([{'id':i,'item':hashlib.sha256(str(i).encode()).hexdigest()} for i in range(20000)],separators=(',',':')).encode()
         r=random.Random(5)
-        for data in (b'',raw,b'x'*999999,b'},{"x":1'*90000,r.randbytes(900000),raw[:chunks.MAX+1],raw[:chunks.MIN-1]):
-            self.assertEqual(list(old(data)),list(chunks.chunks(data)))
+        for data in (b'',raw,b'x'*999999,b'},{"x":1'*90000,r.randbytes(900000),raw[:chunks.MAX+1],raw[:chunks.CHUNK_MIN-1]):
+            # assertTrue, not assertEqual: when the boundaries disagree,
+            # assertEqual builds a diff over megabyte-sized bytes and the
+            # shard times out instead of reporting the mismatch.
+            expected,actual=list(old(data)),list(chunks.chunks(data))
+            self.assertTrue(expected==actual,
+                f'chunk boundaries differ: {[len(c) for c in expected]} != {[len(c) for c in actual]}')
 
     def test_emotion_range_order_and_fallback(self):
         values=[{'period':i//3,'emotion':'x'} for i in range(30)]

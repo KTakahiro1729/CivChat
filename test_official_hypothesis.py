@@ -309,6 +309,77 @@ class RetentionAfterTurnover(unittest.TestCase):
         self.assertGreater(with_official, without)
 
 
+class RegistrationAndReviewRecords(unittest.TestCase):
+    def test_official_record_matches_learning_base_shape(self):
+        # U-31: the official record is built through the one
+        # registration procedure and carries exactly the learning
+        # base's record fields (the field set review_domain and
+        # teach_candidate write).
+        w, g = make_world()
+        api = FixedApi()
+        adopt(w, g, api)
+        oh.season_end(w, fake_rng, FakeLog(), api)
+        record = w['beliefs']['a']['hypotheses']['stance:a:1']
+        self.assertEqual(set(record), {
+            'hyp_id', 'holder_id', 'domain_key', 'form', 'status',
+            'log_evidence', 'prospective_hits', 'prospective_trials',
+            'origin', 'evidence_refs', 'created_season',
+            'adopted_season', 'abandoned_season', 'last_hit_season'})
+        self.assertEqual(record['origin'], 'official_stance')
+        self.assertEqual(record['status'], 'held')
+
+    def test_review_cooldown_is_per_version(self):
+        # U-32: v1's review does not suppress v2's first review.
+        w, g = make_world()
+        api = FixedApi()
+        adopt(w, g, api)
+        season = w['period']
+        for i, k in enumerate(g['members']):
+            add_row(w, k, season, 1.0, 1.0, f'rep-{i}')
+        oh.season_end(w, fake_rng, FakeLog(), api)
+        chain = g['stances']['hypothesis']
+        self.assertEqual(chain['last_review_by_version'], {'1': season})
+        # The first review motion is voted down (a pending stance
+        # motion would block any new proposal).
+        g['motions'][-1]['status'] = 'rejected'
+        # A new version is adopted (registration entry directly;
+        # the vote path is covered elsewhere).
+        stances.apply_stance(w, g, dict(
+            action='adopt', type='hypothesis',
+            content={'hypothesis': 'yield-follows-observed-2',
+                     'form': [1, -1], 'domain_key': DOMAIN,
+                     'evidence_refs': ['ev-1']}), 0.5)
+        w['period'] += 1
+        for i, k in enumerate(g['members']):
+            add_row(w, k, w['period'], 1.0, 1.0, f'rep2-{i}')
+        oh.season_end(w, fake_rng, FakeLog(), api)
+        reviews = [m for m in g['motions']
+                   if m.get('origin') == 'review:prediction_error']
+        self.assertEqual(len(reviews), 2)
+        self.assertEqual(chain['last_review_by_version']['2'],
+                         w['period'])
+
+    def test_transmission_records_distinguish_outcomes(self):
+        # U-33: 'taught' and 'already_held' are recorded separately.
+        w, g = make_world()
+        api = FixedApi()
+        adopt(w, g, api)
+        store = learning.get_store(w, '02', 'person', fake_rng)
+        store['hypotheses']['02:own'] = {
+            'hyp_id': '02:own', 'holder_id': '02', 'domain_key': DOMAIN,
+            'form': [1, -1], 'status': 'held', 'log_evidence': 0.0,
+            'prospective_hits': 0, 'prospective_trials': 0,
+            'origin': 'own_review', 'evidence_refs': [],
+            'created_season': 1, 'adopted_season': 1,
+            'abandoned_season': None, 'last_hit_season': None}
+        store['active'][DOMAIN] = '02:own'
+        oh.season_end(w, fake_rng, FakeLog(), api)
+        served = g['stances']['hypothesis']['transmitted']['1']
+        self.assertEqual(served['02'], 'already_held')
+        self.assertEqual(served['01'], 'taught')
+        self.assertEqual(served['03'], 'taught')
+
+
 class FlagOff(unittest.TestCase):
     def test_no_learning_no_machinery(self):
         w, g = make_world(learning_on=False)

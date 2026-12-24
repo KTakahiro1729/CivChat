@@ -9,7 +9,7 @@ Decision (smallest version, new module `bereavement.py`):
 - Mourning state: `w['mourning'][k]={level,period,of}`. Death adds `min(1,depth)*.5` to the current level (cap 1); level decays x.85 per quarter (about .52 after 1 year, .27 after 2). `affect_dynamics.snapshot` adds a sadness-shaped vector (`VECTORS['悲しみ']*level`) on top of the stored state; `own()` is the stored state and is what `ingest`/`consume` use, so mourning is never baked into the stored vector. Later choices change through the existing consumers (goal/activity/acceptance bias), no new consumer.
 - Inheritance: the single heir is the candidate with the highest `depth` (was: child > family > trust). Estate handling is otherwise unchanged.
 - Scope: no new economy path, no change to who dies, no norms/naming/marriage code. Not done: split inheritance, funerals, grief-specific goals, memory entries for the dead.
-- Legacy: `CIVCHAT_BEREAVEMENT_LEGACY=1` restores the old participants, no mourning, old heir ranking.
+- Legacy: there is no environment-variable switch (`CIVCHAT_BEREAVEMENT_LEGACY` is not read by any code; removed from this guidance, A-06).
 
 Measured (tools/bereavement_exp/ab.py, seeds 40001-3, year0 save, 5 years):
 - Deaths per year and population are identical in both modes (mourning does not change mortality or births).

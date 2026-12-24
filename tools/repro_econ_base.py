@@ -13,7 +13,8 @@ code silently presupposes the currency) and recorded as such.
 
 Concretely, this script runs the fixed one-year year0 world twice --
 configuration A 'base' (--econ-records) and configuration B
-'econ_base' (--econ-records --econ-base), both with the experimental
+'econ_base' (--econ-records; the substrate itself is unconditional
+since the --econ-base graduation, plan A, 2026-12-20), both with the experimental
 flags of the flag-baseline harness -- and compares the loaded worlds
 (excluding only the substrate's own version key) and the event-stream
 digests. It also applies the N0 observation snapshot to the B world
@@ -39,7 +40,7 @@ sys.path.insert(0, str(BASE))
 EXP = ['--experimental']
 CONFIGS = [
     ('base', ['--econ-records'] + EXP),
-    ('econ_base', ['--econ-records', '--econ-base'] + EXP),
+    ('econ_base', ['--econ-records'] + EXP),
 ]
 
 DIGEST_CODE = r'''
@@ -49,6 +50,14 @@ from pathlib import Path
 import run, run_compare
 root = Path(sys.argv[1])
 w, _p = run.load(root)
+import emotion_storage, phenomena
+records = w.get('emotion_records')
+if isinstance(records, emotion_storage.EmotionStore):
+    w = dict(w, emotion_records=records.materialize_all())
+state = phenomena.state(w) if 'phenomena' in w else None
+if state is not None and isinstance(state.get('items'),
+                                    phenomena.ColdItems):
+    w = dict(w, phenomena=dict(state, items=state['items'].materialize()))
 stream = run_compare.event_stream(root)
 print(json.dumps(dict(period=w['period'],
                       world=run_compare.digest(w),
@@ -94,6 +103,20 @@ def main():
             outs[name], digs[name] = run_config(name, extra, workdir)
         a, _ = run.load(outs['base'])
         b, _ = run.load(outs['econ_base'])
+        # Materialize lazy vessels before digesting (same repair as
+        # tools/flag_baseline.py's DIGEST_CODE).
+        import emotion_storage, phenomena
+        def _materialize(w):
+            records = w.get('emotion_records')
+            if isinstance(records, emotion_storage.EmotionStore):
+                w = dict(w, emotion_records=records.materialize_all())
+            state = phenomena.state(w) if 'phenomena' in w else None
+            if state is not None and isinstance(state.get('items'),
+                                                phenomena.ColdItems):
+                w = dict(w, phenomena=dict(
+                    state, items=state['items'].materialize()))
+            return w
+        a, b = _materialize(a), _materialize(b)
         world = run_compare.compare_worlds(
             a, b, exclude=('econ_base_version',))
         stream_a = run_compare.event_stream(outs['base'])

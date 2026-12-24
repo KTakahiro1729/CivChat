@@ -14,7 +14,10 @@ Usage:
     python tools/flag_baseline.py record   # (re)write the golden file
     python tools/flag_baseline.py record --only precedent,all_on
                                             # re-record only those rows,
-                                            # merged into the existing golden
+                                            # merged into the existing golden;
+                                            # every other config is still
+                                            # recomputed and must match the
+                                            # existing golden (F-02)
     python tools/flag_baseline.py check    # compare against the golden
     python tools/flag_baseline.py check --canary
                                             # gate subset only (base,
@@ -38,6 +41,25 @@ of replacing it, and both record and check verify that the golden's
 config-name set matches CONFIGS exactly, so a config that disappears
 from the golden (or lingers there after removal from CONFIGS) is
 detected instead of silently dropped.
+
+F-02 (2026-12-21 review): a selective record used to keep the old
+golden rows for every config outside --only and then compare the
+merged file against that same golden, so the "changes outside the
+scope" check could never fire and a regression outside the scope was
+invisible. A selective record now recomputes every config and refuses
+if any config outside --only differs from the existing golden.
+
+F-11 (2026-12-21 review): each golden row now also records
+event_kind_counts (how many events of each kind the one-year run
+produced), so the record shows what actually ran, not only that the
+config value was stored. `check` refuses a non-base row whose digests
+and event_kind_counts are identical to the base row: such a config
+shows no evidence that its feature ever engaged. One recorded
+exception is listed in KNOWN_NO_TRAJECTORY_DIFFERENCE below
+(annual_review_on: the base year0 branch already gates on
+annual_review, so the explicit --annual-review on row is expected to
+match base on gate, digests and event kinds alike; the row pins that
+equivalence instead of evidencing a separate trajectory).
 """
 import json
 import shutil
@@ -91,10 +113,15 @@ if state is not None and isinstance(state.get('items'),
                                     phenomena.ColdItems):
     w = dict(w, phenomena=dict(state, items=state['items'].materialize()))
 stream = run_compare.event_stream(root)
+kind_counts = dict()
+for event in stream:
+    kind = event.get('kind') or event.get('type') or 'unknown'
+    kind_counts[kind] = kind_counts.get(kind, 0) + 1
 print(json.dumps(dict(period=w['period'],
                       world=run_compare.digest(w),
                       events=run_compare.digest(stream),
-                      event_count=len(stream))))
+                      event_count=len(stream),
+                      event_kind_counts=kind_counts)))
 '''
 
 
@@ -129,7 +156,9 @@ def run_config(name, extra, workdir):
     return dict(name=name, argv=extra, period=dig['period'],
                 gate=stop.get('gate') if stop else None,
                 world_digest=dig['world'], events_digest=dig['events'],
-                event_count=dig['event_count'], seconds=seconds)
+                event_count=dig['event_count'],
+                event_kind_counts=dig.get('event_kind_counts', {}),
+                seconds=seconds)
 
 
 # Canary set (2026-12-19, plan section 3.9 case C): the gate no longer
@@ -172,6 +201,45 @@ def validate_rows(rows, source):
     return problems
 
 
+# Configs that are expected to match base exactly, with the reason
+# recorded here instead of being silently passed (F-11). Any other
+# config identical to base is a problem.
+KNOWN_NO_TRAJECTORY_DIFFERENCE = {
+    'annual_review_on': (
+        'the base year0 branch already gates on annual_review, so '
+        '--annual-review on matches base on gate, digests and '
+        'event_kind_counts; the row pins that equivalence'),
+}
+
+
+def engagement_problems(rows, source):
+    """F-11: a non-base row that is identical to the base row on both
+    digests and on event_kind_counts shows no evidence that the
+    config's feature ever engaged during the one-year run."""
+    by_name = {r.get('name'): r for r in rows}
+    base = by_name.get('base')
+    if base is None:
+        return []
+    problems = []
+    for row in rows:
+        if row.get('name') in (None, 'base'):
+            continue
+        if row.get('name') in KNOWN_NO_TRAJECTORY_DIFFERENCE:
+            continue
+        if not row.get('event_kind_counts'):
+            problems.append(
+                f"{source}: config {row['name']!r} lacks event_kind_counts; "
+                'engagement cannot be assessed')
+            continue
+        if (row.get('world_digest') == base.get('world_digest')
+                and row.get('events_digest') == base.get('events_digest')
+                and row.get('event_kind_counts') == base.get('event_kind_counts')):
+            problems.append(
+                f"{source}: config {row['name']!r} is identical to 'base' "
+                '(digests and event_kind_counts); no evidence its feature engaged)')
+    return problems
+
+
 def check_name_set(names, source):
     """The golden must cover exactly CONFIGS: a config that vanished
     from the golden, or one left behind after removal from CONFIGS,
@@ -209,59 +277,74 @@ def load_golden():
 
 
 def do_record(only):
-    results = compute_all(only)
+    if only is not None:
+        unknown = [n for n in only if n not in CONFIG_NAMES]
+        if unknown:
+            print(f'RECORD REFUSED: unknown configs {unknown}')
+            return 1
+    # F-02: always recompute every config. For a selective record the
+    # rows outside --only are recomputed too and must match the
+    # existing golden; keeping the old rows and comparing the merged
+    # file against that same golden could never detect an
+    # out-of-scope change.
+    results = compute_all(None)
     problems = validate_rows(results, 'computed')
+    problems += engagement_problems(results, 'computed')
     if problems:
         print('RECORD REFUSED (golden left untouched):')
         for problem in problems:
             print(' ', problem)
         return 1
-    if only is None:
-        problems = check_name_set([r['name'] for r in results], 'computed')
+    problems = check_name_set([r['name'] for r in results], 'computed')
+    if problems:
+        print('RECORD REFUSED (golden left untouched):')
+        for problem in problems:
+            print(' ', problem)
+        return 1
+    old_by_name = {}
+    if GOLDEN.exists():
+        old_rows = load_golden()
+        problems = validate_rows(old_rows, 'golden')
         if problems:
             print('RECORD REFUSED (golden left untouched):')
             for problem in problems:
                 print(' ', problem)
             return 1
+        old_by_name = {r['name']: r for r in old_rows}
+    fields = ('period', 'gate', 'world_digest', 'events_digest',
+              'event_count', 'event_kind_counts', 'argv')
+    if only is None:
         merged = results
     else:
-        unknown = [n for n in only if n not in CONFIG_NAMES]
-        if unknown:
-            print(f'RECORD REFUSED: unknown configs {unknown}')
+        # Out-of-scope rows must be unchanged; if the recomputation
+        # differs from the golden there, the change is unexplained
+        # for this record and the whole record is refused.
+        unexplained = []
+        for row in results:
+            if row['name'] in only:
+                continue
+            old = old_by_name.get(row['name'])
+            if old is None:
+                continue
+            diff_fields = [f for f in fields if row.get(f) != old.get(f)]
+            if diff_fields:
+                unexplained.append((row['name'], diff_fields))
+        if unexplained:
+            print('RECORD REFUSED (golden left untouched): changes outside '
+                  'the --only scope have no explanation:')
+            for item in unexplained:
+                print(' ', item)
             return 1
-        golden = load_golden()
-        problems = validate_rows(golden, 'golden')
-        # Rows being re-recorded may legitimately be absent from the
-        # golden (that is why they are re-recorded); every other golden
-        # row must still be a current config, or it would be dropped
-        # silently by the merge.
-        kept = [r for r in golden if r['name'] not in only]
-        problems += [p for p in check_name_set(
-            [r['name'] for r in kept] + list(only), 'golden')
-            if 'not in CONFIGS' in p]
-        if problems:
-            print('RECORD REFUSED (golden left untouched):')
-            for problem in problems:
-                print(' ', problem)
-            return 1
-        by_name = {r['name']: r for r in kept}
-        by_name.update({r['name']: r for r in results})
-        merged = [by_name[name] for name in CONFIG_NAMES
-                  if name in by_name]
+        by_name = dict(old_by_name)
+        by_name.update({r['name']: r for r in results if r['name'] in only})
+        merged = [by_name[name] for name in CONFIG_NAMES if name in by_name]
         problems = check_name_set([r['name'] for r in merged], 'merged')
         if problems:
             print('RECORD REFUSED (golden left untouched):')
             for problem in problems:
                 print(' ', problem)
             return 1
-    # Report added vs changed separately, and refuse if anything
-    # outside the requested scope moved (an unexplained diff).
-    old_by_name = {}
-    if GOLDEN.exists():
-        old_by_name = {r['name']: r for r in load_golden()}
-    fields = ('period', 'gate', 'world_digest', 'events_digest',
-              'event_count', 'argv')
-    added, changed, unexplained = [], [], []
+    added, changed = [], []
     for row in merged:
         old = old_by_name.get(row['name'])
         if old is None:
@@ -270,14 +353,6 @@ def do_record(only):
         diff_fields = [f for f in fields if row.get(f) != old.get(f)]
         if diff_fields:
             changed.append((row['name'], diff_fields))
-            if only is not None and row['name'] not in only:
-                unexplained.append((row['name'], diff_fields))
-    if unexplained:
-        print('RECORD REFUSED (golden left untouched): changes outside '
-              'the --only scope have no explanation:')
-        for item in unexplained:
-            print(' ', item)
-        return 1
     GOLDEN.write_text(json.dumps(merged, ensure_ascii=False, indent=1),
                       encoding='utf-8')
     scope = 'all' if only is None else ','.join(sorted(only))
@@ -312,7 +387,7 @@ def main():
     results = compute_all(only)
     golden_rows = load_golden()
     golden = {row['name']: row for row in golden_rows}
-    fields = ('period', 'gate', 'world_digest', 'events_digest', 'event_count')
+    fields = ('period', 'gate', 'world_digest', 'events_digest', 'event_count', 'event_kind_counts')
     diffs = []
     for problem in validate_rows(results, 'computed'):
         diffs.append((problem,))
@@ -320,6 +395,9 @@ def main():
         # A full check also verifies the golden covers exactly CONFIGS;
         # a subset check (canary / --only) only verifies its own rows.
         for problem in check_name_set([r['name'] for r in golden_rows], 'golden'):
+            diffs.append((problem,))
+    if any(r.get('name') == 'base' for r in results):
+        for problem in engagement_problems(results, 'computed'):
             diffs.append((problem,))
     for row in results:
         old = golden.get(row['name'])

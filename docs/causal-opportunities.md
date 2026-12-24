@@ -42,7 +42,7 @@ LLM・実行ルール機構が別途処理する。ここではそれらと接�
 
 ## 利用方法
 
-    python run.py advance --start year0 --out /tmp/opaque --causal-opportunities --phase off --annual-review off --years 2
+    python run.py advance --start year0 --out /tmp/opaque --causal-opportunities --experimental --phase off --annual-review off --years 2
     python run.py conditional-detail --run /tmp/opaque --region リュセ --period 4 --kind opportunity
     python run.py events --run /tmp/opaque --kind opaque_material_effect --limit 20
     python run.py opportunity-detail --run /tmp/opaque --id CO:...

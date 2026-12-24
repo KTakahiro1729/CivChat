@@ -168,6 +168,34 @@ class SettlementTests(unittest.TestCase):
 
 
 class EquivalenceTests(unittest.TestCase):
+    def test_recovery_accrues_before_first_purchase(self):
+        # Pointer 182: the seasonal recovery is a law of the world,
+        # not something the first purchase starts. With no purchase
+        # at all, prepare() initializes the stock and the recovery
+        # accrues from the first season.
+        w = terms_world({'stock_regime': 'recovering', 'stock_units': 5,
+                         'stock_recovery': 3})
+        self.assertIsNone(w['background_terms_state']['stock_remaining'])
+        background.prepare(w)
+        self.assertEqual(w['background_terms_state']['stock_remaining'], 8)
+        background.prepare(w)
+        self.assertEqual(w['background_terms_state']['stock_remaining'], 11)
+
+    def test_delivered_object_records_effective_price(self):
+        # Pointer 184 (user decision 2026-12-21): the delivered
+        # object's recorded price is the effective price at
+        # settlement, not the nominal supply_price.
+        w = terms_world({'spread': 0.5})
+        self.assertEqual(bt.effective_price(w), 150)
+        background.purchase(w, e, '01', 1000, WORK)
+        objs = [o for o in w['objects'].values()
+                if o['kind'] == bt.SUPPLY_KIND]
+        self.assertTrue(objs)
+        for o in objs:
+            self.assertEqual(o['price'], 150)
+
+
+class EquivalenceTests(unittest.TestCase):
     def test_flag_off_matches_plain_world(self):
         a = plain_world()
         b = plain_world()

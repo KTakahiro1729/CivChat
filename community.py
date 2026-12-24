@@ -1,4 +1,5 @@
 """Dependants, mutual-aid funds and annual local decisions."""
+import money_units
 from society import region
 import sys
 import names
@@ -6,6 +7,7 @@ import sectors
 import marriage
 import init_pop
 import political_history as politics
+import separation
 PUBLIC=('11','12','13')
 
 def household_age(a,rand):
@@ -88,7 +90,7 @@ def budget(w,pay,log):
         prior=history[-1].get(r,{}) if history else {}
         output_factor=max(.5,min(1.5,prior.get('output',m['capacity'])/max(1,prior.get('capacity',m['capacity']))))
         pop_factor=w['regions'][r]['population']/max(1,m['population'])
-        n=round(a['finances']['annual_receipts']*25*output_factor*pop_factor)
+        n=round(money_units.quarterly_cents(a['finances']['annual_receipts'])*output_factor*pop_factor)
         pay(w,'BACKGROUND',k,n,'集約部門からの公収入')
         w['fiscal'].append(dict(period=w['period']+1,government=k,receipts=n))
 
@@ -101,7 +103,19 @@ def decide(rule,votes,need):
     if not votes:return False
     if rule=='crown':return need
     if rule=='dual':
-        return all(sum(v for g,v in votes if g==group)*2>sum(g==group for g,v in votes) for group in (False,True))
+        # Concurrent majorities of the two groups (transport and
+        # non-transport voters). A group with no voters at all is
+        # left out of the requirement instead of vetoing every
+        # proposal: there is nobody in that group whose separate
+        # consent the rule could be protecting, and counting the
+        # empty group as a failed majority made relief impossible
+        # in a region with no transport workers, however the people
+        # actually present voted (A-10). When both groups have
+        # voters the rule is unchanged.
+        present=[group for group in (False,True)
+                 if any(g==group for g,v in votes)]
+        return all(sum(v for g,v in votes if g==group)*2
+                   >sum(g==group for g,v in votes) for group in present)
     return sum(v for g,v in votes)*2>len(votes)
 
 def year(w,rng,pay,log,relation,new_adult,live):
@@ -123,8 +137,11 @@ def year(w,rng,pay,log,relation,new_adult,live):
                     or set(a['parents'])&set(b['parents']) or u in a['parents'] or k in b['parents']
                     or w['ties'][k+':'+u]['kind']=='family' or w['ties'][k+':'+u]['trust']<mp[0]):continue
                 a['spouse']=u;b['spouse']=k
-                for x,y in ((k,u),(u,k)):relation(w,x,y)['kind']='family'
+                # Log before rewriting the tie kind to 'family', so
+                # the marriage emotion row records the relationship
+                # as it stood before the marriage, not after it.
                 log(w,'marriage',actor=k,peer=u)
+                for x,y in ((k,u),(u,k)):relation(w,x,y)['kind']='family'
                 break
     for r,group in w['funds'].items():
         account=group['account'];members=[];votes=[]
@@ -159,6 +176,13 @@ def year(w,rng,pay,log,relation,new_adult,live):
             if not live(b) or w['ties'][k+':'+j]['trust']<.4:continue
             dest=region(w,b['location'])
             if dest==src or dest not in w['markets']:continue
+            # A separation window suppresses contact between its two
+            # sites; migration is a permanent move between sites, a
+            # stronger contact than the travel and postal exchange
+            # already suppressed, so it does not happen between the
+            # pair either (A-09). The fare is not paid and other
+            # contacts outside the pair are still considered.
+            if separation.blocks(w,a['location'],b['location']):continue
             target=w['markets'][dest]
             receipts=a['finances']['annual_receipts'];expenses=a['finances']['annual_expenses']
             source_net=receipts*m['sales']*m['price']-expenses*m['basket']*m['price']

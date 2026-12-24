@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 import engine,emotions,native_random,emotion_storage,event_journal
+import fast_storage
 from fast_storage import dumps
 class NativeStorage(unittest.TestCase):
     def test_native_draw_and_continuation(self):
@@ -26,6 +27,13 @@ class NativeStorage(unittest.TestCase):
         for x in [0,1,2**32-1,2**32,2**64-1,2**64,2**96,2**128-1]+[
             int.from_bytes(hashlib.sha256(str(i).encode()).digest()[:16],'big') for i in range(1024)]:
             self.assertEqual(random.Random(x).random(),native_random.FIRST(x.to_bytes(16,'big')))
+    def test_dumps_paths_agree(self):
+        state={'b':[1,.25,'甲',None,True],'a':{'x':2**70}}
+        expected=dumps(state)
+        with patch.object(fast_storage,'orjson',None):
+            self.assertEqual(dumps(state),expected)
+        if fast_storage.orjson is not None:
+            self.assertEqual(dumps(state),expected)
     def test_disposition_refresh(self):
         w={'seed':'test'};key='A'
         for weights in ((.1,.2,.3,.4),(.1,.9,.3,.4),(.1,.2,.3,.4)):

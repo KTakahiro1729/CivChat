@@ -17,6 +17,7 @@ Acceptance (start declaration, completion conditions 2 and 3):
     no row creation, and its result is a copy.
 """
 import copy
+import math
 import random
 import unittest
 
@@ -163,6 +164,57 @@ class ReadoutOn(unittest.TestCase):
         rows_on = observe_rows(w_on, k, n)
         rows_off = observe_rows(w, k, n)
         self.assertEqual(row_signature(rows_on), row_signature(rows_off))
+
+
+class InvalidRowValues(unittest.TestCase):
+    """Review item 93: a corrupt stored M1 row must not stop the draw.
+
+    Values that are not finite non-negative numbers keep the derived
+    tendency for their label, as a missing label does, and a row whose
+    palette weights would all be zero (or not finite in total) falls
+    back to the derived tendencies for the palette.
+    """
+
+    def test_invalid_value_for_a_label_falls_back_to_derivation(self):
+        for bad in (float('nan'), float('inf'), -1.0, 'bad', None, True):
+            with self.subTest(bad=repr(bad)):
+                w = make_world(readout=True)
+                k = person(w)
+                set_row(w, k, 0.5, **{'喜び': bad})
+                derived = derived_tendencies(w, k)
+                rows = observe_rows(w, k, 300)
+                joy = [r for r in rows if r['emotion'] == '喜び']
+                self.assertTrue(joy)
+                for r in joy:
+                    self.assertEqual(r['disposition_weight'],
+                                     round(derived['喜び'], 3))
+
+    def test_all_zero_row_does_not_stop_the_draw(self):
+        w = make_world(readout=True)
+        k = person(w)
+        set_row(w, k, 0.0)
+        derived = derived_tendencies(w, k)
+        rows = observe_rows(w, k, 300)
+        self.assertTrue(rows)
+        ordinary = [r for r in rows if r['sampling_slot'] == 'ordinary']
+        self.assertTrue(ordinary)
+        for r in ordinary:
+            self.assertEqual(r['disposition_weight'],
+                             round(derived[r['emotion']], 3))
+
+    def test_palette_total_not_finite_falls_back_to_derivation(self):
+        w = make_world(readout=True)
+        k = person(w)
+        set_row(w, k, 1e308)
+        derived = derived_tendencies(w, k)
+        rows = observe_rows(w, k, 300)
+        self.assertTrue(rows)
+        ordinary = [r for r in rows if r['sampling_slot'] == 'ordinary']
+        self.assertTrue(ordinary)
+        for r in ordinary:
+            self.assertEqual(r['disposition_weight'],
+                             round(derived[r['emotion']], 3))
+            self.assertTrue(math.isfinite(r['disposition_weight']))
 
 
 class LeverControl(unittest.TestCase):

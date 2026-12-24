@@ -20,6 +20,13 @@ A unit is normally a module name; a dotted test id such as
 test_run_preparation.RunPreparation.test_x runs a single test case
 and is recorded under its module, so a heavy module can be split
 across CI shards without changing the gate totals.
+
+Each unit runs with a timeout (F-15): a hung test fails its unit
+instead of holding the shard until the job-level limit. The limit
+defaults to DEFAULT_UNIT_TIMEOUT_SECONDS and can be overridden with
+CIVCHAT_TEST_UNIT_TIMEOUT_SECONDS. Units run verbosely so the ids
+of skipped tests are recorded; check_gate.py only accepts skips
+that are on its allowlist (F-01).
 """
 
 import json
@@ -36,6 +43,21 @@ RESULTS = ROOT / "ci-results.json"
 RAN_RE = re.compile(r"Ran (\d+) tests? in [\d.]+s")
 VERDICT_RE = re.compile(r"^(OK|FAILED)\b(.*)$", re.MULTILINE)
 SKIPPED_RE = re.compile(r"skipped=(\d+)")
+SKIPPED_ID_RE = re.compile(r"^\S+ \((\S+)\) \.\.\. skipped\b", re.MULTILINE)
+
+# The heaviest single case (test_run_preparation) takes ~250s on CI;
+# whole-module units are far below that. 900s leaves generous room
+# for a slow runner while still failing a hung unit well inside the
+# 30-minute shard job limit.
+DEFAULT_UNIT_TIMEOUT_SECONDS = 900
+COUNT_TIMEOUT_SECONDS = 120
+
+
+def unit_timeout_seconds():
+    raw = os.environ.get("CIVCHAT_TEST_UNIT_TIMEOUT_SECONDS")
+    if raw:
+        return float(raw)
+    return DEFAULT_UNIT_TIMEOUT_SECONDS
 
 COUNT_SNIPPET = (
     "import sys, unittest;"
@@ -68,12 +90,16 @@ def count_collected(unit):
     in a separate process (same isolation as the run itself). Returns
     -1 if the count could not be taken; the gate flags that as an
     inconsistency, and the run below reports the underlying error."""
-    proc = subprocess.run(
-        [sys.executable, "-c", COUNT_SNIPPET, unit],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", COUNT_SNIPPET, unit],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=COUNT_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        return -1
     if proc.returncode == 0:
         try:
             return int(proc.stdout.strip().splitlines()[-1])
@@ -82,17 +108,30 @@ def count_collected(unit):
     return -1
 
 
-def run_unit(unit, module):
+def run_unit(unit, module, timeout=None):
     collected = count_collected(unit)
+    if timeout is None:
+        timeout = unit_timeout_seconds()
     start = time.time()
-    proc = subprocess.run(
-        [sys.executable, "-m", "unittest", unit],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-    )
+    timed_out = False
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "unittest", "-v", unit],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        returncode = proc.returncode
+        out = proc.stdout + proc.stderr
+    except subprocess.TimeoutExpired as exc:
+        timed_out = True
+        returncode = None
+        out = (exc.stdout or "") + (exc.stderr or "")
+        if isinstance(out, bytes):
+            out = out.decode("utf-8", "replace")
+        out += f"\nTIMEOUT: unit {unit} exceeded {timeout}s and was killed"
     seconds = time.time() - start
-    out = proc.stdout + proc.stderr
     ran_match = RAN_RE.search(out)
     ran = int(ran_match.group(1)) if ran_match else 0
     skipped = 0
@@ -101,13 +140,15 @@ def run_unit(unit, module):
         skipped_match = SKIPPED_RE.search(verdicts[-1][1])
         if skipped_match:
             skipped = int(skipped_match.group(1))
-    ok = proc.returncode == 0
+    ok = returncode == 0
     return {
         "module": module,
         "unit": unit,
         "collected": collected,
         "ran": ran,
         "skipped": skipped,
+        "skipped_ids": SKIPPED_ID_RE.findall(out),
+        "timed_out": timed_out,
         "ok": ok,
         "seconds": round(seconds, 2),
         "tail": "\n".join(out.strip().splitlines()[-6:]),

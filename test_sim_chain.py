@@ -22,9 +22,10 @@ def make_results(run_name="base-s1", mode="fresh", extra_args="--structural-evol
                  sf_off=True, expect=None, source_artifact=None, source_run_id=None,
                  adults=1216, minors=504, sol=1438.17, final_checkpoint="season-000100-ef7a460b",
                  events_sha="a" * 64, chunks_sha="b" * 64, run_id="50040229906",
-                 period=100):
+                 period=100, world_digest="9" * 64):
     return {
         "final_checkpoint": final_checkpoint,
+        "world_digest": world_digest,
         "chunks": {"count": 1, "total_bytes": 1, "listing_sha256": chunks_sha},
         "events_sqlite": {"bytes": 1, "sha256": events_sha},
         "meta": {
@@ -79,7 +80,7 @@ class StripYearZeroFlags(unittest.TestCase):
         self.assertEqual(
             chain.strip_year_zero_flags(
                 "--prepare-only --sf-off --learning --history-records "
-                "--econ-records --econ-base --precedent --structural-evolution"),
+                "--econ-records --precedent --structural-evolution"),
             "--structural-evolution")
 
     def test_p10_flags_removed(self):
@@ -140,6 +141,39 @@ class StripYearZeroFlags(unittest.TestCase):
                          set(fd.year_zero_options()))
         self.assertEqual(chain.YEAR_ZERO_VALUE_COUNTS['--separation-window'], 4)
 
+    def test_dependents_of_year_zero_flags_stripped(self):
+        # base3 segment 2 (2026-12-24) failed advance's dependency
+        # validation: --institution-slots / --stances were stripped
+        # as year-zero-only while --institution-links /
+        # --procedure-versions (which require them) stayed. The
+        # dependents, and their own dependents with values, are
+        # stripped too; unrelated flags are kept.
+        self.assertEqual(
+            chain.strip_year_zero_flags(
+                "--institution-slots --institution-links --stances "
+                "--procedure-versions --procedure-archive-capacity 5 "
+                "--structural-evolution"),
+            "--structural-evolution")
+        self.assertEqual(
+            chain.strip_year_zero_flags(
+                "--procedure-archive-capacity=5 --structural-evolution"),
+            "--structural-evolution")
+
+    def test_stripped_continuation_passes_dependency_validation(self):
+        # The institution bundle as registered for segment 1, after
+        # stripping, must leave no declared dependency unsatisfied.
+        import argparse
+        import flag_declarations as fd
+        bundle = ("--experimental --stances --institution-slots "
+                  "--institution-links --procedure-versions "
+                  "--procedure-archive-capacity 5")
+        parser = argparse.ArgumentParser()
+        fd.register_arguments(parser)
+        args = parser.parse_args(
+            chain.continuation_extra_args(bundle).split())
+        self.assertEqual(fd.dependency_violations(args), [])
+        self.assertEqual(fd.year_zero_names(args), [])
+
     def test_value_form_and_unrelated_flags_kept(self):
         self.assertEqual(
             chain.strip_year_zero_flags("--history-records=x --affect-contagion 0.3"),
@@ -172,11 +206,63 @@ class VerifyResults(unittest.TestCase):
 
     def test_hashes_ignored_when_record_layer_differs(self):
         expected = chain.expected_meta(index=1, **BASE_KW)
-        baseline = make_results(final_checkpoint="season-000100-00000000",
-                                events_sha="e" * 64, chunks_sha="f" * 64)
+        baseline = make_results(events_sha="e" * 64, chunks_sha="f" * 64)
         self.assertEqual(chain.verify_results(make_results(), expected,
                                               baseline=baseline,
                                               same_record_layer=False), [])
+
+    def test_final_checkpoint_mismatch_fails_when_record_layer_differs(self):
+        # Review 114: the differing-layer branch used to skip the
+        # final checkpoint name entirely.
+        expected = chain.expected_meta(index=1, **BASE_KW)
+        baseline = make_results(final_checkpoint="season-000100-00000000")
+        problems = chain.verify_results(make_results(), expected,
+                                        baseline=baseline,
+                                        same_record_layer=False)
+        self.assertTrue(any("final_checkpoint" in p for p in problems))
+
+    def test_world_digest_mismatch_fails_when_record_layer_same(self):
+        # Review 113: with the same record layer, the world digest
+        # used to not be compared at all.
+        expected = chain.expected_meta(index=1, **BASE_KW)
+        baseline = make_results(world_digest="8" * 64)
+        problems = chain.verify_results(make_results(), expected,
+                                        baseline=baseline,
+                                        same_record_layer=True)
+        self.assertTrue(any("world_digest" in p for p in problems))
+
+    def test_missing_on_both_sides_fails(self):
+        # Review 125: None == None used to count as a match for the
+        # headline numbers and the file hashes.
+        expected = chain.expected_meta(index=1, **BASE_KW)
+        mine = make_results()
+        baseline = make_results()
+        for results in (mine, baseline):
+            results["status"]["report"]["adult_count"] = None
+            results["events_sqlite"] = None
+            results["chunks"] = None
+        problems = chain.verify_results(mine, expected, baseline=baseline,
+                                        same_record_layer=True)
+        self.assertTrue(any("adult_count" in p for p in problems))
+        self.assertTrue(any("events_sqlite" in p for p in problems))
+        self.assertTrue(any("chunks" in p for p in problems))
+
+    def test_world_digest_mismatch_fails_when_record_layer_differs(self):
+        expected = chain.expected_meta(index=1, **BASE_KW)
+        baseline = make_results(world_digest="8" * 64)
+        problems = chain.verify_results(make_results(), expected,
+                                        baseline=baseline,
+                                        same_record_layer=False)
+        self.assertTrue(any("world_digest" in p for p in problems))
+
+    def test_world_digest_missing_fails_when_record_layer_differs(self):
+        expected = chain.expected_meta(index=1, **BASE_KW)
+        baseline = make_results()
+        del baseline["world_digest"]
+        problems = chain.verify_results(make_results(), expected,
+                                        baseline=baseline,
+                                        same_record_layer=False)
+        self.assertTrue(any("world_digest" in p for p in problems))
 
     def test_hashes_required_when_record_layer_same(self):
         expected = chain.expected_meta(index=1, **BASE_KW)

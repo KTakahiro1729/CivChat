@@ -125,7 +125,7 @@ class StructuralInvariance(unittest.TestCase):
         rows_b = real_economy.clear(without_need, engine)
         self.assertTrue(any(r['need'] for r in rows_a[sorted(rows_a)[0]].values()))
         self.assertTrue(all(r['need'] == 0 for g in rows_b.values() for r in g.values()))
-        strip = lambda rows: {reg: {k: {f: v for f, v in row.items() if f not in ('need', 'affordable')}
+        strip = lambda rows: {reg: {k: {f: v for f, v in row.items() if f not in ('need', 'affordable', 'unmet_affordability', 'unmet_total')}
                                      for k, row in goods.items()} for reg, goods in rows.items()}
         self.assertEqual(strip(rows_a), strip(rows_b))
         self.assertEqual(with_need['money'], without_need['money'])

@@ -85,6 +85,10 @@ _OPS = ('set_slot', 'transfer_asset', 'grant_right', 'revoke_right',
 
 def configure(w, on=True):
     if on:
+        if not institution_slots.enabled(w):
+            raise ValueError(
+                'institution_links requires institution_slots '
+                '(transitions operate over slot state)')
         w['institution_links_version'] = VERSION
         w.setdefault('institution_links', {
             'version': VERSION, 'rules': [], 'executions': [],
@@ -125,7 +129,13 @@ def g_id(w, g):
 
 
 def slot_choice(w, g, slot):
-    return effective_expression(w, g)[slot].get('choice')
+    row = effective_expression(w, g)[slot]
+    # The scope slot carries its value as 'kind' (members/site/all),
+    # not 'choice'; reading only 'choice' made every scope clause
+    # compare against None.
+    if slot == 'scope':
+        return row.get('kind')
+    return row.get('choice')
 
 
 # --- rights and duties -----------------------------------------------------------
@@ -156,6 +166,16 @@ def _validate_clause(clause):
         if 'ref' in clause \
                 and clause['ref'] not in institution_slots.SLOTS:
             return f'unknown slot: {clause["ref"]!r}'
+        if 'equals' in clause:
+            # Fail-closed on values that can never hold: slot values
+            # are non-empty strings, and scope values are the scope
+            # kinds. In particular equals=None must not validate, or
+            # the clause would hold unconditionally.
+            if clause['slot'] == 'scope':
+                if clause['equals'] not in institution_slots.SCOPE_KINDS:
+                    return f'unknown scope kind: {clause["equals"]!r}'
+            elif type(clause['equals']) is not str or not clause['equals']:
+                return 'slot equals must be a non-empty string'
         return None
     if 'member' in clause:
         if keys != {'member'}:
@@ -189,8 +209,12 @@ def _validate_condition(condition):
 
 
 def evaluate_condition(w, g, condition):
-    if not condition:
+    if condition is None:
         return True
+    if not isinstance(condition, dict):
+        # Fail-closed (review 196): False / 0 / [] / '' are not the
+        # documented unconditional formula (None); they never hold.
+        return False
     if _validate_condition(condition) is not None:
         # Fail-closed: a formula of an unknown shape never holds,
         # so a mistyped condition cannot turn unconditional.
@@ -290,24 +314,40 @@ def _apply_op(w, g, rid, op):
             overrides[op['slot']] = {'choice': op['choice'],
                                      'params': dict(op.get('params', {}))}
     elif kind == 'transfer_asset':
-        w['money'][op['from']] -= op['amount']
-        w['money'][op['to']] = w['money'].get(op['to'], 0) + op['amount']
+        # Go through engine.pay so the transfer leaves the same
+        # payment record (and background-sector flow, when the
+        # background account is a side) as every other payment.
+        # Validation has already checked both accounts exist and
+        # the cumulative balance covers the amount, so a refusal
+        # here is an apply failure and rolls the transition back.
+        import engine
+        if not engine.pay(w, op['from'], op['to'], op['amount'],
+                          '制度移行の資産移転'):
+            raise ValueError('transfer_asset payment refused')
     elif kind == 'grant_right':
         held = state['rights'].setdefault(op['holder'], [])
         if op['right'] not in held:
             held.append(op['right'])
+        state.setdefault('right_origins', {}).setdefault(
+            op['holder'], {})[op['right']] = rid
     elif kind == 'revoke_right':
         held = state['rights'].get(op['holder'], [])
         if op['right'] in held:
             held.remove(op['right'])
+        state.get('right_origins', {}).get(op['holder'], {}).pop(
+            op['right'], None)
     elif kind == 'impose_duty':
         held = state['duties'].setdefault(op['holder'], [])
         if op['duty'] not in held:
             held.append(op['duty'])
+        state.setdefault('duty_origins', {}).setdefault(
+            op['holder'], {})[op['duty']] = rid
     elif kind == 'drop_duty':
         held = state['duties'].get(op['holder'], [])
         if op['duty'] in held:
             held.remove(op['duty'])
+        state.get('duty_origins', {}).get(op['holder'], {}).pop(
+            op['duty'], None)
 
 
 def execute_transition(w, rid, operations, cause='manual'):
@@ -335,7 +375,11 @@ def execute_transition(w, rid, operations, cause='manual'):
     state['seq'] += 1
     record = {'id': f'transition:{state["seq"]}', 'institution': rid,
               'period': w['period'] + 1, 'cause': cause,
-              'operations': [dict(op) if isinstance(op, dict)
+              # Deep copy (review 191): nested dicts such as a
+              # set_slot params dict must not stay shared with the
+              # caller's operation, or the record changes after the
+              # fact when the caller mutates it.
+              'operations': [copy.deepcopy(op) if isinstance(op, dict)
                              else {'invalid': repr(op)}
                              for op in operations],
               'outcome': 'applied' if reason is None else 'rejected',
@@ -344,17 +388,48 @@ def execute_transition(w, rid, operations, cause='manual'):
         snapshot = (dict(w['money']),
                     copy.deepcopy(state['slot_overrides']),
                     copy.deepcopy(state['rights']),
-                    copy.deepcopy(state['duties']))
+                    copy.deepcopy(state['duties']),
+                    copy.deepcopy(state.get('right_origins')),
+                    copy.deepcopy(state.get('duty_origins')),
+                    # Payment records a transfer_asset may emit via
+                    # engine.pay, so a rolled-back transition leaves
+                    # no payment event or background flow behind.
+                    len(w.get('events', [])),
+                    w.get('event_seq'),
+                    copy.deepcopy(w.get('event_counts')),
+                    copy.deepcopy(w.get('annual_counts')),
+                    copy.deepcopy(w.get('background_flows')))
         try:
             for op in operations:
                 _apply_op(w, g, rid, op)
         except Exception as exc:
-            money, overrides, rights, duties = snapshot
+            (money, overrides, rights, duties, r_origins, d_origins,
+             n_events, event_seq, event_counts, annual_counts,
+             background_flows) = snapshot
             w['money'].clear()
             w['money'].update(money)
             state['slot_overrides'] = overrides
             state['rights'] = rights
             state['duties'] = duties
+            if r_origins is None:
+                state.pop('right_origins', None)
+            else:
+                state['right_origins'] = r_origins
+            if d_origins is None:
+                state.pop('duty_origins', None)
+            else:
+                state['duty_origins'] = d_origins
+            if 'events' in w:
+                del w['events'][n_events:]
+            if event_seq is not None:
+                w['event_seq'] = event_seq
+            for key, saved in (('event_counts', event_counts),
+                               ('annual_counts', annual_counts),
+                               ('background_flows', background_flows)):
+                if saved is None:
+                    w.pop(key, None)
+                else:
+                    w[key] = saved
             record['outcome'] = 'rejected'
             record['reason'] = \
                 f'apply failed: {type(exc).__name__}: {exc}'
@@ -375,9 +450,12 @@ def register_rule(w, rid, condition, operations, kind='custom',
             raise ValueError(f'invalid operation: {error}')
     state = _state(w)
     state['seq'] += 1
+    # Deep copy (review 190): the registered rule must not change
+    # when the caller later mutates the lists/dicts it passed in.
     rule = {'id': f'rule:{state["seq"]}', 'institution': rid,
-            'kind': kind, 'condition': condition,
-            'operations': operations, 'successor': successor,
+            'kind': kind, 'condition': copy.deepcopy(condition),
+            'operations': copy.deepcopy(operations),
+            'successor': successor,
             'period': w['period'] + 1}
     state['rules'].append(rule)
     return rule
@@ -401,41 +479,98 @@ def run_rules(w, rid, cause='rule'):
 
 # --- inheritance -----------------------------------------------------------------------
 
-def _account_share(w, g, deceased):
+def _seen_institutions(state, deceased):
+    """Institutions for which `deceased`'s inheritance is already
+    settled, from the per-(institution, deceased) seen entries.
+    Legacy deceased-only entries settle every institution."""
+    seen = set()
+    legacy = False
+    for entry in state['inheritance_seen']:
+        if isinstance(entry, (list, tuple)) and len(entry) == 2:
+            if entry[1] == deceased:
+                seen.add(entry[0])
+        elif entry == deceased:
+            legacy = True
+    return seen, legacy
+
+
+def _account_share(w, g, deceased, balance=None):
     """The deceased's share of the institution account, with the
     same weights as a dissolution settlement (governance.close):
     recorded contributions, or equal weights when none are
     recorded. Zero when the deceased is neither a member nor a
-    recorded contributor."""
+    recorded contributor.
+
+    The weights exclude holders whose inheritance from this
+    institution is already settled (review 193): a settled share
+    must not stay in the denominator of later shares. `balance`
+    may be passed to value every share of one sweep against the
+    balance as it stood before the sweep moved any money, so
+    shares do not depend on processing order (review 10)."""
     from real_economy import distribute
-    balance = w['money'].get(g['account'], 0)
+    if balance is None:
+        balance = w['money'].get(g['account'], 0)
     if balance <= 0:
         return 0
+    state = _state(w)
+    rid = g_id(w, g)
     candidates = set(g.get('members', [])) \
         | set(g.get('contributions', {}))
+    kept = set()
+    for candidate in candidates:
+        if candidate == deceased:
+            kept.add(candidate)
+            continue
+        seen, legacy = _seen_institutions(state, candidate)
+        if legacy or rid in seen:
+            continue
+        kept.add(candidate)
     weights = {k: g.get('contributions', {}).get(k, 0)
-               for k in candidates}
+               for k in kept}
     if not sum(weights.values()):
-        weights = {k: 1 for k in candidates}
+        weights = {k: 1 for k in kept}
     return distribute(balance, weights).get(deceased, 0)
 
 
-def inheritance_operations(w, rid, deceased, successor):
+def _origin(state, kind, holder, name):
+    """The institution that granted `name` to `holder`, when the
+    grant was recorded through a transition of a known institution
+    (review 11/194). None when the grant predates origin recording
+    or came from outside any institution transition: such rights
+    and duties carry no institution attribution."""
+    origins = state.get(kind, {}).get(holder, {})
+    return origins.get(name)
+
+
+def inheritance_operations(w, rid, deceased, successor, share=None):
     """The inheritance chain as one operation list: the deceased's
-    institution-account share, rights and duties move together."""
+    institution-account share, rights and duties move together.
+
+    Rights and duties whose recorded origin is a different
+    institution do not move with this institution's inheritance
+    (review 11/194); rights and duties with no recorded origin
+    keep the previous behaviour and move with the first linked
+    institution that settles the deceased."""
     state = _state(w)
     g = w['institutions'][rid]
     ops = []
-    share = _account_share(w, g, deceased)
+    if share is None:
+        share = _account_share(w, g, deceased)
     if share > 0:
         ops.append({'op': 'transfer_asset', 'from': g['account'],
                     'to': successor, 'amount': share})
     for right in state['rights'].get(deceased, []):
+        origin = _origin(state, 'right_origins', deceased, right)
+        if origin is not None and origin != rid:
+            continue
         ops.append({'op': 'revoke_right', 'holder': deceased,
                     'right': right})
         ops.append({'op': 'grant_right', 'holder': successor,
                     'right': right})
     for duty in state['duties'].get(deceased, []):
+        origin = _origin(state, 'duty_origins', deceased, duty)
+        if origin is not None and origin != rid:
+            continue
         ops.append({'op': 'drop_duty', 'holder': deceased, 'duty': duty})
         ops.append({'op': 'impose_duty', 'holder': successor,
                     'duty': duty})
@@ -462,6 +597,17 @@ def inheritance_sweep(w, rng, log, api):
         g = w.get('institutions', {}).get(rid)
         if g is None:
             continue
+        # The rule's registered condition is evaluated for
+        # inheritance rules too (review 195): run_rules() excludes
+        # this kind, so without this check an inheritance rule's
+        # condition was never evaluated anywhere.
+        if not evaluate_condition(w, g, rule.get('condition')):
+            continue
+        # Shares for this institution are all valued against the
+        # account balance as it stands before this sweep moves
+        # any of them (review 10).
+        sweep_balance = w['money'].get(g['account'], 0)
+        sweep_shares = {}
         # Only the dead linked to this institution are its
         # concern: rights and duties carry no institution id, so
         # membership or a recorded contribution is the link. The
@@ -471,6 +617,22 @@ def inheritance_sweep(w, rng, log, api):
         linked = set(g.get('members', [])) \
             | set(g.get('contributions', {}))
         holders = set(state['rights']) | set(state['duties'])
+        # Every eligible share is valued before the first
+        # settlement of this institution in this sweep: valuing
+        # them one by one inside the loop would let an earlier
+        # settlement shrink both the balance and (through the
+        # settled-share exclusion) the denominator of later ones.
+        for candidate in sorted(holders | linked):
+            if candidate not in linked:
+                continue
+            if candidate in state['inheritance_seen'] \
+                    or [rid, candidate] in state['inheritance_seen']:
+                continue
+            actor = w['actors'].get(candidate)
+            if actor is None or actor.get('alive', True):
+                continue
+            sweep_shares[candidate] = _account_share(
+                w, g, candidate, balance=sweep_balance)
         for deceased in sorted(holders | linked):
             if deceased not in linked:
                 continue
@@ -492,7 +654,15 @@ def inheritance_sweep(w, rng, log, api):
                      if m != deceased and _living_actor(w, m)), None)
             if successor is None:
                 continue
-            ops = inheritance_operations(w, rid, deceased, successor)
+            # Lineage is part of the same state transition
+            # (review 12/197): if recording the lineage would be
+            # refused (it would close a cycle), the inheritance
+            # itself does not settle either, instead of settling
+            # with the lineage silently missing.
+            if successor in ancestors(w, deceased):
+                continue
+            ops = inheritance_operations(w, rid, deceased, successor,
+                                         share=sweep_shares[deceased])
             if not ops:
                 continue
             record = execute_transition(w, rid, ops,

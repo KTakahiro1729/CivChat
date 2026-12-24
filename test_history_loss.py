@@ -341,3 +341,93 @@ class TransmittedBeliefTest(unittest.TestCase):
         self.assertEqual([h['id'] for h in lost[0]['hypotheses']],
                          ['hyp:01:2:1', 'hyp:01:3:1'])
         self.assertEqual(w['beliefs']['01']['hypotheses'], {})
+
+
+class Review19_20_157Tests(unittest.TestCase):
+    """Regression tests for review items 19, 20 and 157 (2026-12-21).
+
+    19: a reactivation that restored nothing was recorded as a full
+    restoration. 20: a restoration trimmed by the archive capacity
+    was also recorded as full. 157: configure_reactivation wrote the
+    scale before validating flat_rate, so a rejected call left part
+    of the new configuration behind.
+    """
+
+    def _archive_record(self, w):
+        hl.configure_reactivation(w, scale=0.001)
+        w['period'] = 8
+        appended = hl.reactivate(w)
+        return next(e for e in appended
+                    if e['kind'] == 'archive_reactivated'
+                    and e['holder'] == 'a')
+
+    def test_full_restoration_is_recorded_as_full(self):
+        w = swept_world()
+        hl.apply(w)
+        record = self._archive_record(w)
+        self.assertEqual(record['restored'], 'full')
+        self.assertEqual(record['restored_rows'], 3)
+        self.assertNotIn('shed_counts', record)
+
+    def test_missing_institution_is_recorded_as_none(self):
+        # Item 19: neither the archive nor the institution can be
+        # rebuilt from, so nothing is restored.
+        w = swept_world()
+        hl.apply(w)
+        del w['institutions']['a']
+        record = self._archive_record(w)
+        self.assertEqual(record['restored'], 'none')
+        self.assertEqual(record['restored_rows'], 0)
+
+    def test_missing_archive_record_is_none_and_stays_lost(self):
+        # Item 19, other half: the recorded archive is gone.
+        w = swept_world()
+        hl.apply(w)
+        del w[ia.RECORD_KEY]['a']
+        record = self._archive_record(w)
+        self.assertEqual(record['restored'], 'none')
+        self.assertEqual(record['restored_rows'], 0)
+        # A 'none' record does not count as reactivated: the next
+        # rebuild keeps the archive as a lost stub.
+        ia.record(w)
+        stub = ia.for_institution(w, 'a')
+        self.assertTrue(stub['lost'])
+        self.assertEqual(stub['history'], [])
+
+    def test_capacity_trimmed_restoration_is_partial(self):
+        # Item 20: capacity 1 against 3 rebuilt rows (history shed
+        # first, per apply_capacity) leaves 1 row.
+        w = swept_world()
+        hl.apply(w)
+        hl.configure_capacity(w, 1)
+        record = self._archive_record(w)
+        self.assertEqual(record['restored'], 'partial')
+        self.assertEqual(record['restored_rows'], 1)
+        self.assertEqual(record['shed_counts'],
+                         {'history': 2, 'motions': 0})
+        entry = ia.for_institution(w, 'a')
+        self.assertEqual(len(entry['history'])
+                         + len(entry['motions']), 1)
+
+    def test_failed_configure_reactivation_writes_nothing(self):
+        # Item 157: validation happens before any write, in both
+        # orders of valid/invalid parameters.
+        w = swept_world()
+        with self.assertRaises(ValueError):
+            hl.configure_reactivation(w, scale=5.0, flat_rate=1.5)
+        self.assertNotIn(hl.SCALE_KEY, w)
+        self.assertNotIn(hl.FLAT_KEY, w)
+        with self.assertRaises(ValueError):
+            hl.configure_reactivation(w, scale=-1.0, flat_rate=0.5)
+        self.assertNotIn(hl.SCALE_KEY, w)
+        self.assertNotIn(hl.FLAT_KEY, w)
+
+    def test_failed_configure_preserves_existing_parameters(self):
+        # Item 157: a rejected call must not overwrite a parameter
+        # that was already set, either.
+        w = swept_world()
+        hl.configure_reactivation(w, scale=2.0)
+        with self.assertRaises(ValueError):
+            hl.configure_reactivation(w, scale=9.0, flat_rate=-0.1)
+        self.assertEqual(w[hl.SCALE_KEY], 2.0)
+        self.assertNotIn(hl.FLAT_KEY, w)

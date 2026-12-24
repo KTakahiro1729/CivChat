@@ -16,7 +16,7 @@ def initial(seed):
  w=read(BASE/'initial_checkpoint/world.json'); w.update(protocol='4.0',seed=str(seed),year=0,quarter=0,requests=[],extensions={},history=[],phase='ready'); w.pop('year1_preparation',None)
  for k,a in w['actors'].items():
   r=rng(seed,'profile:'+k); org=a['type']=='organization'; special=SPECIAL.get(k,['learn','trade' if any(x in a.get('occupation','') for x in ['商','店','行商']) else 'care']); a['preferences']={x:round(r.uniform(.25,.65),3) for x in LIB}; a['skills']={x:round(r.uniform(.3,.7),3) for x in ['work','care','social','learn','create','research','trade']}; a['skills']['work']=.7
-  for x in special: a['preferences'][x]=.85; a['skills'][LIB[x][4]]=.65
+  for x in special: a['preferences'][x]=.85; a['skills'][LIB[x][3]]=.65
   a['special']=special; a['habits']={}; a['projects']={}; a['memories']=[]; a['mood']=.5; a['known_extensions']=[]; a['unmet']=0; a['arrears']=0
  w['relations']={}
  for l in w['links']:

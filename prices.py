@@ -18,7 +18,7 @@ kept per scope (an institution id, or 'world'):
 A single-medium price table -- the familiar "price of X is n" --
 exists only when a medium stands. unit_prices() therefore takes the
 medium as a premise parameter and, when the scope carries a medium
-designation (N5's 'settlement' function), refuses to read the table
+designation (N5's 'settle' function), refuses to read the table
 in any other medium: the dependence on the medium layer is a
 parameter reference only (this module reads designations; it never
 creates or revokes them).
@@ -44,6 +44,9 @@ read through dues_cost() as an amount in the default medium (N3),
 one denomination among others; governance.valid itself is not
 changed (see the N6 start declaration in the plan, section 4).
 """
+
+import math
+from decimal import Decimal
 
 import econ_base
 import media
@@ -71,36 +74,67 @@ def _records(w):
 
 # --- price records ---------------------------------------------------------
 
+def _usable_rate(rate):
+    """A stored rate that can be used as an exchange condition:
+    a finite positive number. Records written before the
+    record_price checks existed can carry 0.0 (a positive rate
+    rounded away) or a non-finite value; those are not usable
+    conditions and must not reach a division (finding 135)."""
+    return (isinstance(rate, (int, float))
+            and not isinstance(rate, bool)
+            and math.isfinite(rate) and rate > 0)
+
+
 def record_price(w, scope, give, get, rate):
     if not enabled(w):
         raise ValueError('prices are not enabled in this world')
-    if rate <= 0:
-        raise ValueError('an exchange rate must be positive')
+    if not _usable_rate(rate):
+        raise ValueError('an exchange rate must be positive and finite')
+    # Rates are stored rounded to 6 places, but a positive rate
+    # smaller than that rounding step must not be stored as 0.0
+    # (finding 135): keep the unrounded value rather than record
+    # a condition that later divides by zero in reverse.
+    stored = round(float(rate), 6)
+    if stored <= 0:
+        stored = float(rate)
     row = {'scope': scope, 'give': give, 'get': get,
-           'rate': round(float(rate), 6), 'period': w['period'] + 1}
+           'rate': stored, 'period': w['period'] + 1}
     _records(w).append(row)
     return row
 
 
+def _latest_pair_record(w, scope, give, get):
+    """The newest usable record for the {give, get} pair in scope,
+    in whichever direction it was recorded, or None. Newness is
+    compared across directions (finding 134): a later reverse
+    record supersedes an older direct one instead of the direct
+    direction always winning."""
+    latest = None
+    for row in _records(w):
+        if row['scope'] != scope or not _usable_rate(row.get('rate')):
+            continue
+        if {row['give'], row['get']} == {give, get}:
+            latest = row
+    return latest
+
+
 def exchange_rate(w, scope, give, get):
-    """The latest recorded rate for give -> get in scope, or the
-    reciprocal of the reverse record, or None."""
+    """The latest recorded rate for give -> get in scope: the
+    newest condition for the pair, read in the give -> get
+    direction (the reciprocal when the newest record runs the
+    other way), or None."""
     if not enabled(w):
         return None
-    direct = None
-    reverse = None
-    for row in _records(w):
-        if row['scope'] != scope:
-            continue
-        if row['give'] == give and row['get'] == get:
-            direct = row['rate']
-        elif row['give'] == get and row['get'] == give:
-            reverse = row['rate']
-    if direct is not None:
-        return direct
-    if reverse is not None:
-        return round(1.0 / reverse, 6)
-    return None
+    row = _latest_pair_record(w, scope, give, get)
+    if row is None:
+        return None
+    if row['give'] == give and row['get'] == get:
+        return row['rate']
+    reciprocal = 1.0 / row['rate']
+    rounded = round(reciprocal, 6)
+    # Same guard as record_price: a positive reciprocal must not
+    # round away to 0.0.
+    return rounded if rounded > 0 else reciprocal
 
 
 def designated_medium(w, scope):
@@ -110,7 +144,7 @@ def designated_medium(w, scope):
     g = w.get('institutions', {}).get(scope)
     if g is None:
         return None
-    return media.current_medium(w, g, 'settlement')
+    return media.current_medium(w, g, 'settle')
 
 
 def unit_prices(w, scope, medium):
@@ -127,10 +161,22 @@ def unit_prices(w, scope, medium):
         raise ValueError(
             f'scope {scope!r} settles in {designated!r}; a price table '
             f'in {medium!r} does not exist')
-    table = {}
+    # Read each object through exchange_rate so the table follows
+    # the newest condition for the pair in either direction
+    # (finding 134), not only records written towards the medium.
+    objects = []
     for row in _records(w):
-        if row['scope'] == scope and row['get'] == medium:
-            table[row['give']] = row['rate']
+        if row['scope'] != scope:
+            continue
+        for oid in (row['give'], row['get']):
+            if oid != medium and medium in (row['give'], row['get']) \
+                    and oid not in objects:
+                objects.append(oid)
+    table = {}
+    for oid in objects:
+        rate = exchange_rate(w, scope, oid, medium)
+        if rate is not None:
+            table[oid] = rate
     return table
 
 
@@ -146,30 +192,74 @@ def adjust_for_supply_demand(w, scope, give, get, offered, wanted):
         return None
     factor = max(0.25, min(4.0, wanted / offered))
     new_rate = round(rate * factor, 6)
+    if new_rate <= 0:
+        new_rate = rate * factor
     record_price(w, scope, give, get, new_rate)
     return new_rate
 
 
-def settle_at_price(w, api, buyer, seller, give_object, give_units, scope):
+def settle_at_price(w, api, buyer, seller, give_object, give_units,
+                    scope, get_object=None):
     """Settle a purchase at the recorded exchange condition: the
     buyer hands over give_units of give_object and receives the
     counter-object amount the condition implies. Both legs move or
     neither does. Returns the counter amount, or None when no
-    condition is recorded or a leg cannot move."""
+    condition is recorded or a leg cannot move.
+
+    The counter-object is the caller's intent, not whichever
+    condition was recorded last (finding 137): pass get_object to
+    name it. Without it, settlement proceeds only when the scope
+    holds conditions for give_object against a single
+    counter-object; with several, the intent is ambiguous and
+    nothing moves. When the scope designates a settlement medium
+    (N5), one leg of the settlement must be that medium (finding
+    136): a designated scope settles in its medium or not at all,
+    never silently between two other objects the last record
+    happened to name. The condition used is the newest one for
+    the pair, in either direction (finding 134)."""
     if not enabled(w):
         return None
-    records = [r for r in _records(w)
-               if r['scope'] == scope and r['give'] == give_object]
-    if not records:
+    if type(give_units) is not int or give_units <= 0:
         return None
-    row = records[-1]
-    counter_units = int(give_units * row['rate'])
+    designated = designated_medium(w, scope)
+    if designated is not None and get_object is None \
+            and give_object != designated:
+        get_object = designated
+    if designated is not None and get_object is not None \
+            and designated not in (give_object, get_object):
+        return None
+    if get_object is None:
+        counters = {r['get'] for r in _records(w)
+                    if r['scope'] == scope and r['give'] == give_object
+                    and _usable_rate(r.get('rate'))}
+        counters |= {r['give'] for r in _records(w)
+                     if r['scope'] == scope and r['get'] == give_object
+                     and _usable_rate(r.get('rate'))}
+        if len(counters) != 1:
+            return None
+        get_object = counters.pop()
+    if get_object == give_object:
+        return None
+    row = _latest_pair_record(w, scope, give_object, get_object)
+    if row is None:
+        return None
+    # The recorded rate is a decimal rounded to 6 places; multiply
+    # in decimal so float representation error (100 * 0.57 =
+    # 56.999...) does not shave a unit off the counter amount. A
+    # condition recorded in the reverse direction is divided out
+    # the same way, without a float reciprocal in between.
+    if row['give'] == give_object:
+        counter_units = int(Decimal(give_units)
+                            * Decimal(str(row['rate'])))
+    else:
+        counter_units = int(Decimal(give_units)
+                            / Decimal(str(row['rate'])))
     if counter_units <= 0:
         return None
     if not econ_base.transfer_inventory(w, buyer, seller, give_object,
                                         give_units):
         return None
-    if not econ_base.transfer_inventory(w, seller, buyer, row['get'],
+    if not econ_base.transfer_inventory(w, seller, buyer, get_object,
                                         counter_units):
         econ_base.transfer_inventory(w, seller, buyer, give_object,
                                      give_units)

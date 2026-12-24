@@ -12,13 +12,16 @@ class V48(unittest.TestCase):
  def test_institution_voluntary(self):
   w=e.init(42,44,'full');e.begin(w);w['mining_program_version']=1
   a,b='01','02'
-  w['actors'][a]['location']=w['actors'][b]['location']='リュセ市';w['actors'][a]['preferences']['learn']=1;w['actors'][b]['preferences']['learn']=1
+  w['actors'][a]['location']=w['actors'][b]['location']='リュセ市';w['actors'][a]['preferences']['learn']=.5;w['actors'][b]['preferences']['learn']=.5
   e.relation(w,a,b)['trust']=.8;e.relation(w,b,a)['trust']=.8
   op={'op':'organize','kind':'practice_network','dues_cents':0,'practice':'learn'}
   inst.validate(op);inst.found(w,a,'test',op,e.log)
   inst.run(w,e.pay,e.log,lambda *args:Mock(random=lambda:1.),e.live)
   self.assertEqual(w['institutions']['test']['members'],[a])
   trends.record(w,a,b,'learn')
+  # U-40/U-41: reinforcement needs an observed contact with a member
+  # and a preference below the cap; set up exactly that for b.
+  w['actors'][b]['observed_contacts']=[{'period':w['period'],'activity':'learn','peer':a}]
   inst.run(w,e.pay,e.log,lambda *args:Mock(random=lambda:0.),e.live)
   self.assertIn(b,w['institutions']['test']['members'])
   self.assertGreater(w['institutions']['test']['history'][-1]['transfers'],0)

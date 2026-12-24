@@ -107,7 +107,10 @@ def package(root):
         if (root/'plan.json').is_file():z.write(root/'plan.json','run/plan.json')
         import origin_archive
         if (root/origin_archive.POLICY).is_file():z.write(root/origin_archive.POLICY,'run/'+origin_archive.POLICY)
-        if (root/'events.sqlite').is_file():z.write(root/'events.sqlite','run/events.sqlite')
+        if (root/'events.sqlite').is_file():
+            import event_archive as _ea
+            _ea.require_closed(root/'events.sqlite')
+            z.write(root/'events.sqlite','run/events.sqlite')
         import event_archive
         for f in event_archive.files(root):z.write(f,'run/'+str(f.relative_to(root)),compress_type=zipfile.ZIP_STORED)
         for f in (root/name).rglob('*'):
@@ -310,6 +313,23 @@ def advance(w,p,port=None,mode='host',origin_root=None):
     w['reports'].append(deepcopy(report))
     return p
 
+def record_layer_season_end(w):
+    """The record layer's season-end processing (E-07).
+
+    run.advance applies this after every season (history_base
+    extinction sweep, history_loss apply/reactivate, world_records);
+    play.py's next used to skip it, so a season advanced through
+    play.py and the same season advanced through run.py diverged.
+    """
+    import history_base
+    if history_base.enabled(w):
+        import extinction, history_loss, world_records
+        extinction.sweep(w)
+        history_loss.apply(w)
+        history_loss.reactivate(w)
+        world_records.apply(w)
+
+
 def main():
     ap=argparse.ArgumentParser()
     ap.add_argument('command',choices=['next','status','answer','pack','implement','review','configure','emotions'])
@@ -323,7 +343,13 @@ def main():
     ap.add_argument('--period',type=int)
     ap.add_argument('--limit',type=int,default=30)
     args=ap.parse_args()
-    root=args.run.resolve();root.mkdir(parents=True,exist_ok=True)
+    root=args.run.resolve()
+    if not root.exists() and args.command not in ('next',):
+        # Creating an empty run/ here would break run.py afterwards
+        # (E-22): its startup refuses an existing run directory that
+        # has no LATEST when history_parts is present.
+        raise ValueError('no saved season')
+    root.mkdir(parents=True,exist_ok=True)
     if (root/'evolution_rules').is_dir():evo.ROOT=root/'evolution_rules'
     if args.command=='pack':return package(root)
     w,p=read(root)
@@ -362,11 +388,13 @@ def main():
                                       'batch':answer_data.get('batch')},answer_data)
                 resolve(w,answer_data)
                 e.log(w,'upper_response',_period=w['period'])
-            else:p=advance(w,p,origin_root=root)
+            else:
+                p=advance(w,p,origin_root=root)
+                record_layer_season_end(w)
             commit(root,w,p,j)
         if gate_entry is not None:
             # Q3: record the applied gate decision for replay (sidecar).
             import gate_log
-            gate_log.append(root,gate_entry[0],w['period'],gate_entry[1],gate_entry[2])
+            gate_log.require(root,gate_entry[0],w['period'],gate_entry[1],gate_entry[2])
     print(json.dumps(dict(report=w['reports'][-1],request=w['request'],development_phase=cycle.phase(w),review_due=cycle.due(w),innovations_awaiting_engine=evo.outstanding(w),innovations=w.get('innovations',[])),ensure_ascii=False,indent=2))
 if __name__=='__main__':main()

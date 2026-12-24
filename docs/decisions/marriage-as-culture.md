@@ -5,7 +5,7 @@ Decision (owner: implement options 1-3, with 3 as the core so that 1 and 2 chang
 - `marriage.py`: `w['marriage'][region]={'trust':.35,'rate':.08}` (lazy, saved with the world). `community.year` reads trust threshold and yearly rate from it instead of the fixed .45 / .08.
 - Family-norm correction (option 2): `ordinary_innovation.norm_bias(w,k,'family')` (±.12, from the person's beliefs in `ordinary_norms` whose activity is `family`) shifts the person's threshold by -.5*bias and rate by ×(1+3*bias).
 - Emergence op (option 3): `adjust_marriage {field: trust|rate, value: |v|<=.1}` shifts the region table of the acting person's market. Limits: trust .2-.6, rate .02-.2. It is in `causal_rules.OPS` and `emergence.PORTABLE`. This is the only path from emergence to the table; norms change the correction, ops change the table.
-- Default trust .35 (was .45; see civchat_10y_emergent/marriage_design_memo.md). `CIVCHAT_MARRIAGE_LEGACY=1` restores .45 / .08 fixed (no table, no norm correction).
+- Default trust .35 (was .45; see civchat_10y_emergent/marriage_design_memo.md). There is no environment-variable switch (`CIVCHAT_MARRIAGE_LEGACY` is not read by any code; removed from this guidance, A-06).
 - Initial table is uniform; regional differences come only from emergence. `warmup.graft` carries the table.
 - Not done: divorce, matchmaking, age window (19-48), partner choice order, background-entry pairing (`community.py` .6/.9/.45).
 

@@ -2,7 +2,7 @@
 
 対応 PR: #20
 Decision (owner: option C of civchat_naming_culture/generation_rules_design.md, all regions start at `inherit`):
-- Flag: `CIVCHAT_NAMING_RULES=1` or `w['naming_rules']=1`. Default off, so existing saves and runs are unchanged. `CIVCHAT_NAMING_LEGACY=1` forces it off. Existing people keep their names; nothing is regenerated.
+- Flag: `w['naming_rules']=1` only; the condition is recorded in the world itself (A-05). Default off, so existing saves and runs are unchanged. There is no environment-variable switch: `CIVCHAT_NAMING_RULES` is no longer read, and `CIVCHAT_NAMING_LEGACY` was never read by any code (A-06). Existing people keep their names; nothing is regenerated.
 - Uniqueness (A): a taken name is re-picked with a forced coined given name, then, if still taken, gets a generation mark `ミラ・ヴァルド〔二世〕`. The mark is part of `name`; `naming_rules.parts()` strips it (all `split('・')` in names.py use it). `legacy_names` still disables uniqueness.
 - Generation (B): table fields `coin` (chance of a new given name), `surname_rule` (`inherit`|`lineage`|`patronym`). New names are 2-3 morae from a Markov model of the region's own given/family names, so phonology is regional. `lineage` coins a new founder surname instead of picking from the pool; `patronym` = parent's given name + region suffix (`naming_rules.SUFFIX`). Coined names spread through the existing `name_exposure`.
 - Emergence: `adjust_naming` also takes `coin|drift|house`; new op `set_naming_rule {rule}` (in `OPS`, `PORTABLE`).

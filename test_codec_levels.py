@@ -42,6 +42,21 @@ class CodecLevelTests(unittest.TestCase):
             self.assertEqual(blob.read_bytes(), legacy)
             self.assertEqual(chunk_storage.read(path), raw)
 
+    def test_new_blobs_use_level_three(self):
+        raw = b'[' + b'{"value":"original"},' * 16000 + b'{"value":"last"}]'
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = root / 'season-000001' / 'world.json'
+            path.parent.mkdir()
+            manifest = chunk_storage.write(path, raw)
+            for key in manifest['chunks']:
+                blob = chunk_storage.blob_bytes(root, key)
+                self.assertEqual(
+                    blob,
+                    gzip.compress(gzip.decompress(blob),
+                                  compresslevel=3, mtime=0))
+            self.assertEqual(chunk_storage.read(path), raw)
+
     def test_compressed_checkpoint_round_trip(self):
         raw = b'{"value":"checkpoint"}'
         with tempfile.TemporaryDirectory() as temp:

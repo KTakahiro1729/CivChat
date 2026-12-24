@@ -13,6 +13,12 @@ class Bereavement(unittest.TestCase):
         v=d.snapshot(w,'02');self.assertGreater(v['rest'],before['rest']);self.assertLess(v['drive'],before['drive'])
         w['period']+=4;self.assertLess(d.snapshot(w,'02')['rest'],v['rest'])
         d.consume(w,'02');self.assertNotIn('02',w.get('affect_state',{}))  # mourning is not baked into the stored vector
+    def test_mourn_parents_records_dead_id(self):
+        w=self.w;b.mourn_parents(w,['02'],dead='99')
+        self.assertEqual(w['mourning']['02']['of'],['99'])
+        # Without a known dead id the record keeps its previous shape.
+        w2=e.init(40002,44,'full');b.mourn_parents(w2,['02'])
+        self.assertEqual(w2['mourning']['02']['of'],[])
     def test_heir_by_depth(self):
         w=self.w;w['actors']['01']['alive']=False;e.relation(w,'01','03').update(trust=.4)
         for j in w['neighbors']['01']:

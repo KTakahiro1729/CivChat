@@ -119,6 +119,100 @@ class Formation(unittest.TestCase):
         self.assertIn('teacher_lost', kinds)
 
 
+def brute_force_taught(w, deceased):
+    """The pre-index full scan, restated: what _loss_entries must
+    keep producing for a belief_lost row of `deceased`."""
+    out = {}
+    for holder_id in sorted(w.get('beliefs', {})):
+        if holder_id == deceased:
+            continue
+        store = w['beliefs'][holder_id]
+        if store.get('holder_kind') != 'person':
+            continue
+        taught = [h['hyp_id'] for h in store['hypotheses'].values()
+                  if h.get('taught_from') == deceased]
+        if taught:
+            out[holder_id] = taught
+    return out
+
+
+def add_hyp(w, holder, hyp_id, taught_from=None, kind='person'):
+    store = learning.get_store(w, holder, kind, fake_rng)
+    hyp = {'hyp_id': hyp_id, 'holder_id': holder, 'domain_key': 'd',
+           'form': [0, 1], 'status': 'held', 'origin': 'taught',
+           'evidence_refs': []}
+    if taught_from is not None:
+        hyp['taught_from'] = taught_from
+    store['hypotheses'][hyp_id] = hyp
+    return store
+
+
+class TeacherIndexEquivalence(unittest.TestCase):
+    def test_loss_entries_match_full_scan(self):
+        w, _g = make_world()
+        add_hyp(w, '02', 'h1', taught_from='09')
+        add_hyp(w, '02', 'h2', taught_from='08')
+        add_hyp(w, '02', 'h3', taught_from='09')
+        add_hyp(w, '03', 'h4', taught_from='09')
+        add_hyp(w, '03', 'h5')  # not taught: never indexed
+        add_hyp(w, '09', 'h6', taught_from='09')  # deceased's own
+        add_hyp(w, '07', 'h7', taught_from='09', kind='institution')
+        expected = brute_force_taught(w, '09')
+        self.assertEqual(expected, {'02': ['h1', 'h3'], '03': ['h4']})
+        w['history_loss_log'] = [
+            {'kind': 'belief_lost', 'holder_kind': 'person',
+             'holder': '09', 'hypotheses': []}]
+        out = rx.formation_sweep(w, fake_rng, FakeLog(), Api())
+        self.assertEqual(out['losses'], 2)
+        for holder_id, hyp_ids in expected.items():
+            entries = [e for e in rx.experience_of(w, holder_id)
+                       if e['kind'] == 'teacher_lost']
+            self.assertEqual(len(entries), 1)
+            self.assertEqual(entries[0]['detail'],
+                             {'teacher': '09', 'hypotheses': hyp_ids,
+                              'loss_ref': 'belief_lost:09:31'})
+        self.assertEqual(rx.experience_of(w, '07'), [])
+        self.assertEqual(rx.experience_of(w, '09'), [])
+
+    def test_index_maintained_by_teach_and_belief_loss(self):
+        import history_loss
+        w, _g = make_world()
+        sender = add_hyp(w, '09', 'src1')
+        sender['hypotheses']['src1']['status'] = 'held'
+        receiver = learning.get_store(w, '02', 'person', fake_rng)
+        # Build the index with a first, unrelated loss sweep.
+        w['history_loss_log'] = [
+            {'kind': 'belief_lost', 'holder_kind': 'person',
+             'holder': '08', 'hypotheses': []}]
+        rx.formation_sweep(w, fake_rng, FakeLog(), Api())
+        # A transmission after the index exists must be picked up
+        # through the maintenance hook, not a rebuild.
+        new_id = learning.teach_candidate(
+            w, sender, receiver, 'src1', 5, FakeLog())
+        self.assertIsNotNone(new_id)
+        # A second receiver is taught, then loses its own store
+        # through history_loss before the teacher dies: it must not
+        # gain a teacher_lost entry.
+        receiver2 = learning.get_store(w, '03', 'person', fake_rng)
+        new_id2 = learning.teach_candidate(
+            w, sender, receiver2, 'src1', 5, FakeLog())
+        self.assertIsNotNone(new_id2)
+        history_loss._lose_beliefs(w, {'holder': '03'}, [])
+        self.assertEqual(receiver2['hypotheses'], {})
+        w['history_loss_log'].append(
+            {'kind': 'belief_lost', 'holder_kind': 'person',
+             'holder': '09', 'hypotheses': []})
+        out = rx.formation_sweep(w, fake_rng, FakeLog(), Api())
+        self.assertEqual(out['losses'], 1)
+        entries = [e for e in rx.experience_of(w, '02')
+                   if e['kind'] == 'teacher_lost']
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]['detail'],
+                         {'teacher': '09', 'hypotheses': [new_id],
+                          'loss_ref': 'belief_lost:09:31'})
+        self.assertEqual(rx.experience_of(w, '03'), [])
+
+
 class FlagOff(unittest.TestCase):
     def test_inert(self):
         w = e.init(42, 44)

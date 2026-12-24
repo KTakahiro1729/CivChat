@@ -415,15 +415,44 @@ class TeachingTest(unittest.TestCase):
                             for r in adopted[0]['refs']))
         self.assertEqual([r['id'] for r in adopted[0]['refs']],
                          hyp['evidence_refs'])
+        # F1: the receiver's own prospective hit (rx0) that earned the
+        # adoption is part of the adoption event's evidence, alongside
+        # the sender's refs the candidate was created with.
+        self.assertIn('rx0', [r['id'] for r in adopted[0]['refs']])
+        self.assertIn('rx0', hyp['prospective_refs'])
         stats = s.store['teaching'][learning.dkey(('toy',))]
         self.assertEqual(stats['alpha'], 2.0)
         self.assertEqual(stats['beta'], 1.0)
 
-    def test_taught_dormancy_feeds_back_failure(self):
+    def test_taught_dormancy_without_trials_feeds_back_nothing(self):
+        # F7: a taught candidate that never had a prospective trial is
+        # retired silently -- zero opportunities is not a teaching
+        # failure and must not enter the sender's track record.
         s, active_id = self._adopted_sender()
         receiver = learning.get_store(s.w, 'H3', 'person', fake_rng)
         new_id = learning.teach_candidate(s.w, s.store, receiver,
                                           active_id, 3, s.log)
+        for season in (4, 5, 6):
+            learning.review_domain(s.w, receiver, s.adapter, season,
+                                   s.log)
+        self.assertEqual(receiver['hypotheses'][new_id]['status'],
+                         'dormant')
+        self.assertEqual(
+            receiver['hypotheses'][new_id]['prospective_trials'], 0)
+        self.assertNotIn(learning.dkey(('toy',)), s.store['teaching'])
+
+    def test_taught_dormancy_after_trials_feeds_back_failure(self):
+        # With prospective trials but no adoption, dormancy does count
+        # as a teaching failure for the sender.
+        s, active_id = self._adopted_sender()
+        receiver = learning.get_store(s.w, 'H3', 'person', fake_rng)
+        new_id = learning.teach_candidate(s.w, s.store, receiver,
+                                          active_id, 3, s.log)
+        for i, (o, r) in enumerate(DIRECT):
+            learning.note_outcome(s.w, receiver, s.adapter, o, r, 3,
+                                  event_id=f'h3-{i}')
+        self.assertGreater(
+            receiver['hypotheses'][new_id]['prospective_trials'], 0)
         for season in (4, 5, 6):
             learning.review_domain(s.w, receiver, s.adapter, season,
                                    s.log)
@@ -455,3 +484,147 @@ class TeachingTest(unittest.TestCase):
             return receiver['hypotheses'][new_id]['status']
         self.assertEqual(run(0.0), 'candidate')
         self.assertEqual(run(10.0), 'held')
+
+
+class ReviewFixesTest(unittest.TestCase):
+    """Regression tests for the package-6 review fixes F2-F4, F6, F8, F9."""
+
+    def test_duplicate_event_id_counts_once(self):
+        sc = Scenario()
+        sc.season(1, REVERSED)
+        sc.season(2, REVERSED)
+        hyp = sc.hyp_with_form([1.0, -1.0])
+        self.assertEqual(hyp['status'], 'candidate')
+        hits = hyp['prospective_hits']
+        trials = hyp['prospective_trials']
+        w_before = sc.store['calib']['toy']['w']
+        surprise_before = sc.store['surprise']['toy']
+        # Re-feed the very first experience (ev1) in a later season.
+        learning.note_outcome(sc.w, sc.store, sc.adapter, 0.0, 1.0, 3,
+                              event_id='ev1')
+        self.assertEqual(hyp['prospective_hits'], hits)
+        self.assertEqual(hyp['prospective_trials'], trials)
+        self.assertEqual(sc.store['calib']['toy']['w'], w_before)
+        self.assertEqual(sc.store['surprise']['toy'], surprise_before)
+
+    def test_zero_weight_experience_is_no_prospective_trial(self):
+        sc = Scenario()
+        sc.season(1, REVERSED)
+        sc.season(2, REVERSED)
+        hyp = sc.hyp_with_form([1.0, -1.0])
+        hits = hyp['prospective_hits']
+        trials = hyp['prospective_trials']
+        learning.note_outcome(sc.w, sc.store, sc.adapter, 0.0, 1.0, 3,
+                              event_id='zero-weight', weight=0.0)
+        self.assertEqual(hyp['prospective_hits'], hits)
+        self.assertEqual(hyp['prospective_trials'], trials)
+
+    def test_review_decays_statistics_over_input_free_interval(self):
+        sc = Scenario()
+        for season in (1, 2):
+            for o, r in REVERSED:
+                sc.counter += 1
+                learning.note_outcome(sc.w, sc.store, sc.adapter, o, r,
+                                      season,
+                                      event_id=f'ev{sc.counter}')
+        self.assertGreaterEqual(sc.store['calib']['toy']['w'], 4.0)
+        transitions = learning.review_domain(sc.w, sc.store, sc.adapter,
+                                             40, sc.log)
+        stats = sc.store['calib']['toy']
+        self.assertEqual(stats['last_season'], 40)
+        self.assertLess(stats['w'], 4.0)
+        self.assertFalse(any(t['kind'] == 'candidate_created'
+                             for t in transitions))
+        self.assertEqual(sc.store['hypotheses'], {})
+
+    def test_record_values_decays_over_input_free_interval(self):
+        sc = Scenario()
+        sc.season(1, REVERSED)
+        w_at_1 = sc.store['calib']['toy']['w']
+        learning.record_values(sc.w, 13)
+        row = sc.w['belief_history']['13']['H1']['toy']
+        self.assertAlmostEqual(row['w'], round(w_at_1 * 0.5, 12),
+                               places=9)
+        self.assertLess(row['w'], w_at_1)
+
+    def test_penalty_charges_only_non_baseline_forms(self):
+        stats = learning.new_stats(0)
+        learning.stats_add(stats, 0.0, 1.0, 1.0, 0, 12.0, event_id='p1')
+        learning.stats_add(stats, 1.0, 0.0, 1.0, 0, 12.0, event_id='p2')
+        params = learning._params(toy_adapter())
+        baseline_ll = learning._log_likelihood(stats, (0.0, 1.0),
+                                               (0.0, 1.0), params)
+        # For the baseline form itself the SSE difference is 0 and no
+        # penalty is charged; the penalty survives in comparisons
+        # against non-baseline forms instead of cancelling everywhere.
+        self.assertEqual(baseline_ll, 0.0)
+        other_ll = learning._log_likelihood(stats, (0.5, 0.0),
+                                            (0.0, 1.0), params)
+        sse_only = learning._round(
+            (learning.stats_sse(stats, 0.0, 1.0)
+             - learning.stats_sse(stats, 0.5, 0.0))
+            / (2 * params['sigma'] ** 2))
+        self.assertEqual(other_ll, round(sse_only - params['penalty'], 12))
+
+    def test_evidence_window_records_covered_total(self):
+        sc = Scenario()
+        pairs = REVERSED * 14  # 42 experiences, one season
+        sc.season(1, pairs)
+        hyp = sc.hyp_with_form([1.0, -1.0])
+        self.assertIsNotNone(hyp)
+        self.assertEqual(len(hyp['evidence_refs']),
+                         learning.RECENT_REFS_MAX)
+        self.assertEqual(hyp['evidence_total'], 42)
+        self.assertTrue(hyp['evidence_refs_truncated'])
+
+    def test_teaching_mean_sd_decays_to_read_season(self):
+        w = make_world()
+        store = learning.get_store(w, 'H1', 'person', fake_rng)
+        stats = learning.teaching_add(store, ('toy',), True, 0, 12.0)
+        learning.teaching_add(store, ('toy',), True, 0, 12.0)
+        learning.teaching_add(store, ('toy',), True, 0, 12.0)
+        learning.teaching_add(store, ('toy',), True, 0, 12.0)
+        self.assertEqual((stats['alpha'], stats['beta']), (5.0, 1.0))
+        mean_now, _ = learning.teaching_mean_sd(stats)
+        self.assertAlmostEqual(mean_now, 5.0 / 6.0, places=12)
+        # One half-life later the record has decayed halfway to the
+        # prior: alpha 5 -> 3, beta 1 -> 1, mean 0.75.
+        mean_later, _ = learning.teaching_mean_sd(
+            stats, season=12, half_life=12.0)
+        self.assertAlmostEqual(mean_later, 0.75, places=12)
+        # The read does not mutate the stored record.
+        self.assertEqual((stats['alpha'], stats['beta']), (5.0, 1.0))
+        self.assertEqual(stats['last_season'], 0)
+
+    def test_adoption_picks_highest_margin_not_lexicographic_id(self):
+        sc = Scenario()
+        adapter = dict(sc.adapter)
+        adapter['theta_adopt'] = 0.0
+        for season in (1, 2):
+            for o, r in REVERSED:
+                sc.counter += 1
+                learning.note_outcome(sc.w, sc.store, adapter, o, r,
+                                      season,
+                                      event_id=f'ev{sc.counter}')
+
+        def insert(hyp_id, form, seq_created=0):
+            sc.store['hypotheses'][hyp_id] = {
+                'hyp_id': hyp_id, 'holder_id': 'H1', 'domain_key': 'toy',
+                'form': form, 'status': 'candidate', 'log_evidence': 0.0,
+                'prospective_hits': 5, 'prospective_trials': 5,
+                'origin': 'own_review', 'evidence_refs': [],
+                'evidence_total': 0, 'evidence_refs_truncated': False,
+                'prospective_refs': [], 'created_season': seq_created,
+                'adopted_season': None, 'abandoned_season': None,
+                'last_hit_season': 2,
+            }
+        # 'hyp:H1:0:10' sorts before 'hyp:H1:0:2' as a string, and its
+        # form is eligible but strictly worse on reversed data.
+        insert('hyp:H1:0:10', [0.5, -0.5])
+        insert('hyp:H1:0:2', [1.0, -1.0])
+        learning.review_domain(sc.w, sc.store, adapter, 2, sc.log)
+        self.assertEqual(sc.store['active']['toy'], 'hyp:H1:0:2')
+        self.assertEqual(
+            sc.store['hypotheses']['hyp:H1:0:2']['status'], 'held')
+        self.assertEqual(
+            sc.store['hypotheses']['hyp:H1:0:10']['status'], 'candidate')

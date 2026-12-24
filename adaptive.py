@@ -1,4 +1,15 @@
-"""Delayed innovation semantics, immutable origin snapshots, deterministic gates."""
+"""Delayed innovation semantics, immutable origin snapshots, deterministic gates.
+
+Declared treatment content of the adaptive timing mode: a held
+request is not inert while it waits for interpretation. prepare()
+seeds a provisional phenomenon and immediately applies its
+post-season pressure to the actor's bias, before any semantic
+resolution. An adaptive-vs-immediate comparison therefore
+contrasts not only *when* a request is interpreted but also
+whether this provisional phenomenon and bias pressure exist at
+all; the pre-resolution behaviour change is part of the adaptive
+treatment as designed, and effect claims must be read that way.
+"""
 from pathlib import Path
 from copy import deepcopy
 import hashlib,json,os,tempfile,shutil
@@ -99,7 +110,11 @@ def origin(root,q,verify_files=False,cache=None):
             if not f.is_relative_to(d.resolve()) or file_digest(f)!=digest:raise ValueError('origin component mismatch')
     old=index.get(q['id'])
     if old is None:raise ValueError('origin request missing')
-    if old['view']!=q['view'] or w['period']!=q['period']:raise ValueError('origin mismatch')
+    # Invariant fields of a request at capture time are id, actor,
+    # period and view (status and later fields legitimately move).
+    # All four are checked; a snapshot whose actor was rewritten
+    # is not the origin of this request.
+    if old['view']!=q['view'] or w['period']!=q['period'] or old.get('actor')!=q.get('actor'):raise ValueError('origin mismatch')
     return w
 
 
@@ -126,7 +141,7 @@ def verify_origins(root, requests, *, verified=None):
             for q in qs:
                 old=index.get(q['id'])
                 if (manifest['sha256']!=digest or q['id'] not in manifest['requests']
-                    or old is None or old['view']!=q['view'] or frozen['period']!=q['period']):
+                    or old is None or old['view']!=q['view'] or old.get('actor')!=q.get('actor') or frozen['period']!=q['period']):
                     raise ValueError('origin mismatch')
             continue
         ranges=manifest.get('json_ranges')
@@ -145,7 +160,7 @@ def verify_origins(root, requests, *, verified=None):
         for q in qs:
             old=index.get(q['id'])
             if (manifest['sha256']!=digest or q['id'] not in manifest['requests']
-                or old is None or old['view']!=q['view'] or period['period']!=q['period']):
+                or old is None or old['view']!=q['view'] or old.get('actor')!=q.get('actor') or period['period']!=q['period']):
                 raise ValueError('origin mismatch')
 
 

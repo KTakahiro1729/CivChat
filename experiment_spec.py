@@ -11,6 +11,19 @@ the hash outside this module at registration time (for example by
 committing the spec file to Git) and cite that anchor alongside
 the hash.
 
+A hypothesis may carry an optional predictor_hash: the
+fingerprint (see hypothesis_test.predictor_fingerprint) of the
+predictor function the registration binds to that hypothesis.
+When present, hypothesis_test.evaluate_spec refuses to judge
+the hypothesis with a predictor whose fingerprint differs.
+
+load_verified(path) is the single-read path for judging a
+stored spec: it loads the file once, checks the stored hash
+and the validation rules against that same loaded document,
+and returns it, so the document that was verified is the
+document that is judged. verify(path) is kept for callers that
+only need the yes/no answer.
+
 A spec may carry an optional evaluation_window
 {'boundary': int, 'horizon': int}: the observation window its
 judgments are pre-registered to use. When present, the window is
@@ -65,6 +78,12 @@ def validate(spec):
                 errors.append(f'{name}.id is duplicated')
             ids.add(identifier)
         string(hypothesis.get('statement'), name + '.statement')
+        predictor_hash = hypothesis.get('predictor_hash')
+        if predictor_hash is not None and not (
+                isinstance(predictor_hash, str)
+                and len(predictor_hash) == 64
+                and all(c in '0123456789abcdef' for c in predictor_hash)):
+            errors.append(name + '.predictor_hash must be a 64-digit hex string')
         strings(hypothesis.get('predictions'), name + '.predictions')
         for j, parameter in enumerate(items(hypothesis.get('free_parameters'), name + '.free_parameters', False)):
             field = f'{name}.free_parameters[{j}]'
@@ -131,14 +150,36 @@ def load(path):
         return json.load(f)
 
 
+def verify_spec(spec):
+    """True when a loaded spec document carries a spec_hash that
+    matches its content and passes validation."""
+    if not isinstance(spec, dict) or 'spec_hash' not in spec:
+        return False
+    stored = spec['spec_hash']
+    body = {k: v for k, v in spec.items() if k != 'spec_hash'}
+    return not validate(body) and stored == spec_hash(body)
+
+
+def load_verified(path):
+    """Load a stored spec once and verify that same document.
+    Raises ValueError when the document does not verify, so a
+    caller cannot end up judging a different document than the
+    one that was checked."""
+    spec = load(path)
+    try:
+        verified = verify_spec(spec)
+    except (ValueError, UnicodeError, TypeError, RecursionError):
+        verified = False
+    if not verified:
+        raise ValueError(f"Invalid experiment spec: {path}")
+    return spec
+
+
 def verify(path):
     try:
-        spec = load(path)
-        if not isinstance(spec, dict) or 'spec_hash' not in spec:
-            return False
-        stored = spec.pop('spec_hash')
-        return not validate(spec) and stored == spec_hash(spec)
-    except (ValueError, UnicodeError, TypeError, RecursionError):
+        load_verified(path)
+        return True
+    except (ValueError, UnicodeError, TypeError, RecursionError, OSError):
         return False
 
 

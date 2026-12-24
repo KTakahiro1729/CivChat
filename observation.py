@@ -1,4 +1,12 @@
-"""Observation is a projection of persistent actors, never a population control."""
+"""Observation is a projection of persistent actors, never a population control.
+
+The panel is a snapshot taken at each refresh: the ranking key
+is fixed within a year, but the eligible set is the actors alive
+at that moment, so membership can change inside a year when an
+observer dies or a new actor comes of age. A year's panel is
+therefore not a fixed cohort -- longitudinal reads must treat
+membership as of each period, not as of the year.
+"""
 VERSION=1
 
 def configure(w,count=None,mode=None):

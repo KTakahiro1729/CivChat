@@ -2,6 +2,14 @@
 
 Dissolution evidence stores at most the last three history entries, so
 window variations above three cannot assess longer histories.
+
+F-06 (2026-12-21 review): collect_evidence only sees institutions that
+were actually closed, so every stored decision is True. For a
+variation that loosens the criterion, re-judging True evidence can
+never flip, so flipped=0 for those variations is a property of the
+evidence scope, not evidence of robustness. analyze() therefore marks
+such variations as not assessable (see variation_verdicts) instead of
+letting flipped=0 be read as "robust".
 """
 
 import argparse
@@ -29,7 +37,21 @@ MERGE_VARIATIONS = [
 VARIATIONS = {'inactive_members': DISSOLUTION_VARIATIONS, 'overlap': MERGE_VARIATIONS}
 
 
+# Variations that loosen the criterion relative to the stored
+# parameters: on True evidence they can never flip (F-06).
+LOOSENING_VARIATIONS = {
+    'inactive_members:threshold_contributors=3',
+    'inactive_members:window=2',
+    'overlap:common_min=1',
+    'overlap:overlap_threshold=0.5',
+    'overlap:vote_threshold_scale=0.9',
+}
+
+
 def collect_evidence(world):
+    """Evidence of closed institutions only: governance stores
+    close_evidence exactly when a closure decision was taken, so every
+    record collected here has decision=True (see module docstring)."""
     records = []
     for rid, institution in sorted(world.get('institutions', {}).items()):
         if 'close_evidence' in institution:
@@ -100,7 +122,27 @@ def analyze(records):
                             stored_decision=stored, baseline_decision=baseline,
                             baseline_match=baseline_match, margin=margin(evidence),
                             variations=outcomes))
-    return dict(records=results, aggregate=aggregate, baseline_mismatches=baseline_mismatches)
+    # F-06: with positive-only evidence, a loosening variation's
+    # flipped=0 is structural. Report those variations as not
+    # assessable rather than robust.
+    positive_only = bool(records) and all(
+        record['evidence'].get('decision') for record in records)
+    verdicts = {}
+    for key, counts in aggregate.items():
+        if positive_only and key in LOOSENING_VARIATIONS:
+            verdicts[key] = 'not_assessable_positive_only_evidence'
+        elif counts['total'] == 0:
+            verdicts[key] = 'not_assessable_no_evidence'
+        elif counts['flipped']:
+            verdicts[key] = 'sensitive'
+        else:
+            verdicts[key] = 'no_flip_observed'
+    return dict(records=results, aggregate=aggregate,
+                baseline_mismatches=baseline_mismatches,
+                evidence_scope=dict(
+                    records=len(records),
+                    positive_only=positive_only),
+                variation_verdicts=verdicts)
 
 
 def main():

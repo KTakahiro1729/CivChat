@@ -46,6 +46,19 @@ class DecisionTraceTests(unittest.TestCase):
         self.assertEqual(trace.traces(w)[0]['state_inputs']['upper_eligible'], 2)
         self.assertEqual(trace.traces({}), [])
 
+    def test_projection_coverage_marks_window_incomplete(self):
+        # E-10: projecting from w['events'] alone uses only the
+        # recent window; the coverage form must say so instead of
+        # presenting the result as complete.
+        event = dict(id=11, period=5, kind='life_choice', actor='a',
+                     goal='rest', decision_scores={'rest': 1.0})
+        w = {'events': [event], 'institutions': {}, 'requests': [],
+             'choices': []}
+        rows, coverage = trace.project_existing_with_coverage(w)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(coverage['events_source'], 'window')
+        self.assertFalse(coverage['events_complete'])
+
     def test_projection_life_choice(self):
         event = dict(id=11, period=5, kind='life_choice', actor='a',
                      goal='rest', success=True, hours=8,

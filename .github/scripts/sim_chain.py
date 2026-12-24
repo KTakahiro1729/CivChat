@@ -22,7 +22,18 @@ Implements the safety measures registered for proposal A (plan section 4,
       * hashes (final_checkpoint name, events.sqlite sha256, chunks
         listing_sha256) are required to match the baseline only when
         the two runs have the same record-layer composition
-        (--same-record-layer); otherwise they are not compared.
+        (--same-record-layer); the normalized world digest
+        (results["world_digest"]: the final world with every
+        record-layer key removed, recorded by sim_fingerprint.py
+        --world-digest) is required to match in both cases (review
+        113: with the same record layer the file hashes alone cannot
+        prove the unchunked world state identical). When the record
+        layers differ, the file hashes describe different record
+        layers and cannot prove causal identity, so identity is
+        judged on the final_checkpoint name (review 114) and the
+        world digest instead. A value missing on either side of any
+        compared field fails the comparison (review 125): two missing
+        values are not a match.
 
 A verification failure exits 1, which fails the segment job and, through
 the workflow's `needs` chain, stops every later segment.
@@ -51,6 +62,16 @@ YEAR_ZERO_ONLY_FLAGS = tuple(YEAR_ZERO_VALUE_COUNTS)
 # Year-zero-only flags that take at least one value.
 YEAR_ZERO_VALUE_FLAGS = tuple(
     opt for opt, n in YEAR_ZERO_VALUE_COUNTS.items() if n)
+# What a continuation segment must not be passed: the year-zero-only
+# flags plus every flag that (transitively) requires one of them.
+# Stripping only the year-zero-only side left --institution-links /
+# --procedure-versions behind without --institution-slots / --stances
+# and advance's dependency validation exited 2 (base3 segment 2,
+# 2026-12-24). The dependent layers were configured in segment 1 and
+# their state stays in the world, so dropping them here does not
+# change the trajectory.
+STRIP_VALUE_COUNTS = flag_declarations.continuation_strip_value_counts()
+STRIP_FLAGS = tuple(STRIP_VALUE_COUNTS)
 
 SEGMENT_COUNT = 4
 
@@ -80,9 +101,20 @@ def strip_year_zero_flags(extra_args):
     while i < len(tokens):
         token = tokens[i]
         name = token.split("=", 1)[0]
-        if name in YEAR_ZERO_ONLY_FLAGS:
+        if name not in STRIP_FLAGS and name.startswith("--"):
+            # argparse accepts a unique abbreviation of a long
+            # option (allow_abbrev is not disabled), so an
+            # abbreviated spelling of a year-zero-only flag must
+            # be stripped too (review 76). An abbreviation that
+            # matches several options, or one that resolves to a
+            # different flag, is left for argparse to judge.
+            matches = [opt for opt in flag_declarations.BY_OPTION
+                       if opt.startswith(name)]
+            if len(matches) == 1 and matches[0] in STRIP_FLAGS:
+                name = matches[0]
+        if name in STRIP_FLAGS:
             attached = 1 if "=" in token else 0
-            i += 1 + max(0, YEAR_ZERO_VALUE_COUNTS.get(name, 0) - attached)
+            i += 1 + max(0, STRIP_VALUE_COUNTS.get(name, 0) - attached)
             continue
         kept.append(token)
         i += 1
@@ -233,27 +265,46 @@ def verify_results(results, expected, baseline=None, same_record_layer=False):
             problems.append("meta.%s: got %r, expected %r" % (key, got, want))
 
     if baseline is not None:
+        def require_equal(label, mine, theirs):
+            # A value missing on either side is a failed comparison,
+            # never a match (review 125).
+            if mine is None or theirs is None:
+                problems.append("%s: missing on one or both sides "
+                                "(got %r, baseline %r); identity cannot "
+                                "be proven" % (label, mine, theirs))
+            elif mine != theirs:
+                problems.append("%s: got %r, baseline %r"
+                                % (label, mine, theirs))
+
         mine = headline_numbers(results)
         theirs = headline_numbers(baseline)
         for key in ("adult_count", "minor_count", "median_sol"):
-            if mine[key] != theirs[key]:
-                problems.append("%s: got %r, baseline %r"
-                                % (key, mine[key], theirs[key]))
+            require_equal(key, mine[key], theirs[key])
+        # The final checkpoint name identifies the reached season in
+        # both cases (review 114: the differing-layer branch used to
+        # skip it, so a different final season could pass whenever
+        # the period check in `expected` did not catch it).
+        require_equal("final_checkpoint", results.get("final_checkpoint"),
+                      baseline.get("final_checkpoint"))
+        # The normalized world digest is required in both cases
+        # (review 113: with the same record layer, the file hashes
+        # below say nothing about world state that was never chunked
+        # into files).
+        require_equal("world_digest", results.get("world_digest"),
+                      baseline.get("world_digest"))
         if same_record_layer:
-            if results.get("final_checkpoint") != baseline.get("final_checkpoint"):
-                problems.append("final_checkpoint: got %r, baseline %r"
-                                % (results.get("final_checkpoint"),
-                                   baseline.get("final_checkpoint")))
-            my_events = (results.get("events_sqlite") or {}).get("sha256")
-            their_events = (baseline.get("events_sqlite") or {}).get("sha256")
-            if my_events != their_events:
-                problems.append("events_sqlite.sha256: got %s, baseline %s"
-                                % (my_events, their_events))
-            my_chunks = (results.get("chunks") or {}).get("listing_sha256")
-            their_chunks = (baseline.get("chunks") or {}).get("listing_sha256")
-            if my_chunks != their_chunks:
-                problems.append("chunks.listing_sha256: got %s, baseline %s"
-                                % (my_chunks, their_chunks))
+            require_equal(
+                "events_sqlite.sha256",
+                (results.get("events_sqlite") or {}).get("sha256"),
+                (baseline.get("events_sqlite") or {}).get("sha256"))
+            require_equal(
+                "chunks.listing_sha256",
+                (results.get("chunks") or {}).get("listing_sha256"),
+                (baseline.get("chunks") or {}).get("listing_sha256"))
+        # When the record layers differ, the events/chunks file
+        # hashes legitimately differ too and prove nothing about the
+        # simulated world, so they are not compared; identity rests
+        # on the final_checkpoint name and the world digest above.
     return problems
 
 

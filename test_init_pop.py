@@ -7,8 +7,13 @@ import engine as e
 FARM=('農民','綿作農家')
 
 def fill(w):
-    for a in w['actors'].values():
-        if a['type']=='person':a['alive']=False
+    for k,a in w['actors'].items():
+        if a['type']=='person':
+            a['alive']=False
+            # Estate settlement, as inherit would do at death: the
+            # money audit (review110 B-16) requires a dead account
+            # to be empty.
+            e.pay(w,k,e.BG,w['money'][k],'遺産の背景世帯移管')
     e.begin(w)
     return [a for a in w['actors'].values() if a['type']=='person' and a['origin']=='background_entry' and e.live(a)]
 

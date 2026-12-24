@@ -1,9 +1,13 @@
 """Rule-based names: open-ended generation and uniqueness by rule (docs/decisions/naming-rules.md).
-Off unless CIVCHAT_NAMING_RULES=1 or w['naming_rules']."""
-import os,re
+Off unless w['naming_rules'] is set in the world itself. The switch is
+recorded in the world (A-05, 2026-12-21 review): it used to also read
+the CIVCHAT_NAMING_RULES environment variable on every call, so the
+same save with the same seed could diverge with the environment and
+the condition was recorded nowhere."""
+import re
 import naming
 NUM='二三四五六七八九十'
-def on(w):return bool(w.get('naming_rules') or os.environ.get('CIVCHAT_NAMING_RULES')=='1')
+def on(w):return bool(w.get('naming_rules'))
 def base(name):return re.sub('〔[^〕]*〕$','',name)
 def parts(name):return base(name).split('・')
 def ordinal(n):return NUM[n-2]+'世' if 2<=n<=10 else str(n)+'世'

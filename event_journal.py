@@ -125,13 +125,23 @@ def lineage(db,checkpoint):
         rows.append(row);checkpoint=row[0]
     return rows[::-1],checkpoint
 
+def check_lineage_continuity(rows):
+    """Raise ValueError unless consecutive lineage segments are
+    contiguous in event id (each segment starts one past the
+    previous segment's last id). Iterates with a single running
+    predecessor, so it makes no copy of the lineage list."""
+    previous=None
+    for row in rows:
+        if previous is not None and row[2]!=previous[3]+1:
+            raise ValueError('journal ancestry gap')
+        previous=row
+
 def query(root,kind=None,period=None,limit=30):
     root=Path(root);path=root/'events.sqlite'
     if not path.exists():return dict(coverage=None,events=[])
     with sqlite3.connect(path) as db:
         rows,base=lineage(db,(root/'LATEST').read_text().strip())
-        for left,right in zip(rows,rows[1:]):
-            if right[2]!=left[3]+1:raise ValueError('journal ancestry gap')
+        check_lineage_continuity(rows)
         clauses=[];args=[]
         if kind:clauses.append('kind=?');args.append(kind)
         if period is not None:clauses.append('period=?');args.append(period)
@@ -147,7 +157,100 @@ def query(root,kind=None,period=None,limit=30):
         return dict(coverage=dict(base_checkpoint=base,first_id=rows[0][2] if rows else None,last_id=rows[-1][3] if rows else None,segments=len(rows)),events=out)
 
 
+def coverage(root):
+    """Journal metadata only: total event count without reading any event.
+
+    Returns None when there is no journal file. The count comes from the
+    segment lineage (first_id..last_id), whose ids are contiguous.
+    """
+    root=Path(root);path=root/'events.sqlite'
+    if not path.exists():return None
+    with sqlite3.connect(path) as db:
+        rows,base=lineage(db,(root/'LATEST').read_text().strip())
+        check_lineage_continuity(rows)
+        return dict(base_checkpoint=base,first_id=rows[0][2] if rows else None,
+                    last_id=rows[-1][3] if rows else None,segments=len(rows),
+                    count=(rows[-1][3]-rows[0][2]+1) if rows else 0)
+
+
+def event_count(root):
+    """Total number of committed events, without reading any event payload.
+
+    None when there is no journal file: a missing journal is
+    unobservable, not a measured zero (review 78), matching
+    coverage() returning None in that case.
+    """
+    info=coverage(root)
+    return None if info is None else info['count']
+
+
+def iter_events(root):
+    """Yield committed events one at a time, in ascending id order.
+
+    Streaming counterpart of query(): segments are visited in lineage
+    order and hot rows are fetched in batches through a cursor, and
+    cold (archived) segments are read one block at a time, so the
+    memory held for event payloads stays bounded by the batch / block
+    size no matter how many events the journal holds. The lineage
+    itself is held as one small metadata row per segment, so that
+    part of the memory use grows with the number of segments, not
+    with the number of events; no stronger guarantee is made.
+
+    Completeness is verified while streaming, not assumed: segment
+    ids must be contiguous across the lineage, archived blocks must
+    yield exactly the ids of their recorded range, and hot rows must
+    arrive with every id from the segment's first_id to its last_id
+    in order. A missing row -- at the start, in the middle or at the
+    end of a segment -- raises ValueError instead of ending the
+    stream early as if the history were complete (the same check
+    verify_archive applies through event_archive.check_coverage).
+
+    A missing journal file raises FileNotFoundError instead of
+    yielding nothing (review 78): 'no journal' must not be read as
+    'zero events' by a caller that forgot to check first. Callers
+    for which a missing journal is a legitimate, explicitly
+    reported state (the axes report None, run_compare reports the
+    side as unobservable) check for the file before iterating.
+    """
+    root=Path(root);path=root/'events.sqlite'
+    if not path.is_file():
+        raise FileNotFoundError(f'no event journal: {path}')
+    with sqlite3.connect(path) as db:
+        rows,base=lineage(db,(root/'LATEST').read_text().strip())
+        check_lineage_continuity(rows)
+        for _,seg,first,last in rows:
+            blocks=event_archive.refs(db,seg)
+            if blocks:
+                for ref in blocks:
+                    cold=event_archive.rows(root,db,seg,ids=range(ref[0],ref[1]+1))
+                    if cold is None or len(cold)!=ref[1]-ref[0]+1:
+                        raise ValueError('event journal segment gap')
+                    yield from (json.loads(x[3]) for x in cold)
+            else:
+                expected=first
+                cursor=db.execute('SELECT id,payload FROM events WHERE segment=? ORDER BY id ASC',(seg,))
+                try:
+                    while True:
+                        batch=cursor.fetchmany(1024)
+                        if not batch:break
+                        for ident,payload in batch:
+                            if ident!=expected:raise ValueError('event journal segment gap')
+                            expected+=1
+                            yield json.loads(decode(payload))
+                finally:cursor.close()
+                if expected!=last+1:raise ValueError('event journal segment gap')
+
+
 def verify_archive(root,checkpoint,w):
+    """Structural verification run on every restore (play.read).
+
+    Level: lineage continuity, per-segment block range continuity and
+    block file existence, and hot-segment row counts (check_coverage at
+    the light level). Block contents are not hashed here; full content
+    verification happens at seal time and in verify-events
+    (check_coverage full=True / event_archive.verify). A successful
+    return must not be read as a full content verification.
+    """
     archive=w.get('event_archive')
     if not archive:return
     path=Path(root)/'events.sqlite'
@@ -155,7 +258,6 @@ def verify_archive(root,checkpoint,w):
     with sqlite3.connect(path) as db:
         rows,base=lineage(db,checkpoint)
         if not rows or rows[0][2]>archive['first_id'] or rows[-1][3]!=w['event_seq']:raise ValueError('event archive checkpoint coverage mismatch')
-        for a,b in zip(rows,rows[1:]):
-            if b[2]!=a[3]+1:raise ValueError('event archive segment gap')
-        if event_schema.compact(db):
-            for _,seg,first,last in rows:event_archive.check_coverage(root,db,seg,first,last)
+        try:check_lineage_continuity(rows)
+        except ValueError:raise ValueError('event archive segment gap')
+        for _,seg,first,last in rows:event_archive.check_coverage(root,db,seg,first,last)

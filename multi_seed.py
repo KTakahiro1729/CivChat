@@ -17,8 +17,25 @@ import run
 
 
 CONFIGURATION = (
-    'baseline: phase via adaptive.configure, annual review off; conditions are labels only'
+    'baseline: phase via adaptive.configure, annual review off; '
+    'only the baseline condition is implemented -- any other condition '
+    'raises instead of silently running the baseline (F-05)'
 )
+
+# F-05 (2026-12-21 review): run_plan.conditions used to be labels only:
+# every condition ran the identical baseline setup, so all conditions
+# produced the same simulation under different names. The only
+# condition whose setup is actually implemented here is 'baseline'.
+# Asking for any other condition is an error, not a silent baseline run.
+IMPLEMENTED_CONDITIONS = ('baseline',)
+
+
+def condition_settings(condition):
+    if condition not in IMPLEMENTED_CONDITIONS:
+        raise ValueError(
+            f'condition {condition!r} is not implemented in multi_seed; '
+            f'implemented conditions: {list(IMPLEMENTED_CONDITIONS)}')
+    return dict(adaptive_phase='adaptive', development_cycle='off')
 
 
 def load_spec(path) -> dict:
@@ -52,9 +69,11 @@ def run_entry(entry, years, work_root) -> dict:
     run.fork(run.save_dir('year0'), root)
     try:
         world, physics = run.load(root)
+        settings = condition_settings(entry['condition'])
         world['seed'] = entry['seed']
-        adaptive.configure(world, 'adaptive')
-        development_cycle.configure(world, 'off', require_review=False)
+        adaptive.configure(world, settings['adaptive_phase'])
+        development_cycle.configure(world, settings['development_cycle'],
+                                    require_review=False)
         emotions.initialize(world)
         # engine.step advances the world without writing a population report,
         # so the yearly summary is measured here. median_cash is the median of
@@ -78,6 +97,7 @@ def run_entry(entry, years, work_root) -> dict:
             median_cash = round(median(cash), 2)
         return {
             'condition': entry['condition'],
+            'condition_settings': settings,
             'seed': entry['seed'],
             'years': years,
             'final_period': world['period'],

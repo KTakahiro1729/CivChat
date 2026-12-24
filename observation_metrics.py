@@ -149,7 +149,14 @@ DATA_DICTIONARY = {
                    'counts are per-stage activity volumes, not a '
                    'tracked cohort; same-candidate transitions are '
                    'reported under candidate_tracking only where '
-                   'records share a candidate id.',
+                   'records share a candidate id. Under '
+                   'candidate_tracking, response arrival, formal '
+                   'validation carried out, and validation passed are '
+                   'separate transitions; a rate is not computed when '
+                   'the responses record no candidate id at all, and '
+                   'candidates still waiting inside the tracking '
+                   'window are counted as censored instead of as '
+                   'non-transitions.',
     },
     'experiment_conditions': {
         'source': 'world configuration, version fields, mechanism '
@@ -165,11 +172,15 @@ DATA_DICTIONARY = {
                    'sealed experiment manifest; when one is present its '
                    'identifying fields are echoed here. The digest '
                    'covers the collected record, including top-level '
-                   'condition keys set outside config/assumptions '
-                   '(history reactivation and archive capacities) and '
+                      '(history reactivation and archive capacities, '
+                   'the Q6 law-identification settings and the '
+                   'emotion-trait connection switches) and '
                    'full rng-stream content digests; it is an identity '
                    'for that collected record, not proof that no '
-                   'uncollected condition exists.',
+                   'uncollected condition exists. The separate '
+                   'conditions_digest covers only condition-defining '
+                   'fields and is the identity to compare across '
+                   'observation points of a run.',
     },
 }
 
@@ -618,7 +629,38 @@ def _request_ref(row):
     return ref if isinstance(ref, str) else None
 
 
-def _candidate_tracking(requests, responses, innovations):
+# Response statuses, grouped by what they say about formal
+# validation (review items 31-33).  A response arriving is not the
+# same as validation having been carried out, and validation being
+# carried out is not the same as the candidate passing it.
+# 'registered' and 'innovation' are the outcomes play.resolve()
+# records for a proposal that was registered and for an accepted
+# innovation; 'rejected' and 'review' are the outcomes
+# novelty.apply() records when it examined a reply and did not
+# register it.  Every other recorded status (for example 'deferred',
+# an explicit deferral, or 'missing') shows arrival only: no
+# validation outcome is recorded for it, so it counts toward
+# arrival and toward neither validation count.
+_VALIDATION_PASSED_STATUSES = {'registered', 'innovation'}
+_VALIDATION_REJECTED_STATUSES = {'rejected', 'review',
+                                 'validation_failed', 'error', 'failed'}
+_VALIDATION_CARRIED_OUT_STATUSES = (
+    _VALIDATION_PASSED_STATUSES | _VALIDATION_REJECTED_STATUSES)
+
+# Request statuses that mean the candidate is still waiting for its
+# handling to finish.  A still-waiting candidate whose recorded
+# generation period is less than this many periods before the
+# observation period has not yet had a full chance to be handled, so
+# it is counted as censored instead of as a non-transition
+# (review item 33).  Four periods are one year in the world's own
+# counting, and the recorded handling deadline for a held request
+# falls at most that far after its generation period.
+_UNRESOLVED_REQUEST_STATUSES = {'pending', 'held', 'ready_semantic'}
+_TRACKING_WINDOW_PERIODS = 4
+
+
+def _candidate_tracking(requests, responses, innovations,
+                        current_period=None):
     """Follow the *same* candidates across funnel stages (review C7).
 
     The per-stage counts in ``_funnel`` are activity volumes over
@@ -627,26 +669,92 @@ def _candidate_tracking(requests, responses, innovations):
     candidates can be followed by id, and only that linked pair gets
     a transition rate.  Stage pairs with no common recorded id stay
     explicitly unlinked instead of acquiring an inferred rate.
+
+    Three corrections sit on top of that linked pair (review items
+    31-33).  First, arrival, validation carried out, and validation
+    passed are three separate transitions: a response whose status
+    records a rejection or an error is not a move into formal
+    validation in the passed sense, and a response that only arrived
+    is not validation at all.  Second, linkage needs recorded ids on
+    *both* sides: if responses exist but none of them records the id
+    of the request it answers, the pair cannot be followed, so the
+    coverage is 'not_recorded' (or 'partial' when only some responses
+    record an id) instead of a linked rate of zero.  Third, a
+    candidate that is still waiting and has not yet had the full
+    tracking window is censored: it leaves the denominator and is
+    reported under its own count instead of lowering every rate.
     """
-    request_ids = {q['id'] for q in requests
-                   if isinstance(q.get('id'), str)}
-    responded = {ref for ref in (_request_ref(r) for r in responses)
-                 if ref in request_ids}
+    by_id = {q['id']: q for q in requests
+             if isinstance(q.get('id'), str)}
+    request_ids = set(by_id)
+    linked_responses = [r for r in responses
+                        if _request_ref(r) in request_ids]
+    responses_with_ref = sum(1 for r in responses
+                             if _request_ref(r) is not None)
+    responded = {_request_ref(r) for r in linked_responses}
+    validated = {_request_ref(r) for r in linked_responses
+                 if r.get('status') in _VALIDATION_CARRIED_OUT_STATUSES}
+    passed = {_request_ref(r) for r in linked_responses
+              if r.get('status') in _VALIDATION_PASSED_STATUSES}
     innovation_refs = {ref for ref in (_request_ref(r) for r in innovations)
                        if ref in request_ids}
+
+    if not request_ids:
+        coverage = 'not_recorded'
+    elif responses and responses_with_ref == 0:
+        coverage = 'not_recorded'
+    elif responses_with_ref < len(responses):
+        coverage = 'partial'
+    else:
+        coverage = 'linked'
+
+    def _followed_up(q):
+        if q['id'] in responded:
+            return True
+        if q.get('status', 'unknown') not in _UNRESOLVED_REQUEST_STATUSES:
+            return True
+        period = q.get('period')
+        return _is_number(period) and _is_number(current_period) \
+            and current_period - period >= _TRACKING_WINDOW_PERIODS
+
+    eligible = {rid for rid in request_ids if _followed_up(by_id[rid])}
+    censored = request_ids - eligible
+
+    def _transition(numerator_ids):
+        numerator = len(numerator_ids & eligible)
+        return dict(
+            coverage=coverage,
+            numerator=numerator,
+            denominator=len(eligible),
+            censored=len(censored),
+            rate=(round(numerator / len(eligible), 6)
+                  if coverage != 'not_recorded' and eligible else None))
+
     return dict(
         basis='request id recorded on the candidate and on the '
               'records that refer to it',
+        requests_total=len(requests),
         requests_with_id=len(request_ids),
+        request_id_coverage=(round(len(request_ids) / len(requests), 6)
+                             if requests else None),
+        responses_total=len(responses),
+        responses_with_request_ref=responses_with_ref,
+        response_id_coverage=(round(responses_with_ref / len(responses), 6)
+                              if responses else None),
         requests_with_response=len(responded),
-        responses_linked_to_request=sum(
-            1 for r in responses if _request_ref(r) in request_ids),
+        requests_with_validation=len(validated),
+        requests_with_validation_passed=len(passed),
+        linked_response_statuses=_counter(Counter(
+            r.get('status', 'unknown') for r in linked_responses)),
+        responses_linked_to_request=len(linked_responses),
         innovations_linked_to_request=len(innovation_refs),
+        eligible_requests=len(eligible),
+        censored_requests=len(censored),
+        tracking_window_periods=_TRACKING_WINDOW_PERIODS,
         transitions=dict(
-            generation_to_formal_validation=dict(
-                coverage='linked' if request_ids else 'not_recorded',
-                rate=(round(len(responded) / len(request_ids), 6)
-                      if request_ids else None)),
+            generation_to_response=_transition(responded),
+            generation_to_formal_validation=_transition(validated),
+            generation_to_formal_validation_passed=_transition(passed),
             formal_validation_to_adoption=dict(
                 coverage='not_recorded',
                 rate=None,
@@ -666,7 +774,8 @@ def _funnel(w):
     institutions = w.get('institutions', {})
     return dict(
         candidate_tracking=_candidate_tracking(requests, responses,
-                                               innovations),
+                                               innovations,
+                                               w.get('period')),
         stages=[
             dict(stage='generation', coverage='recorded',
                  requests=len(requests),
@@ -731,6 +840,14 @@ def _funnel(w):
     )
 
 
+
+def _law_id_condition_record(w):
+    if not w.get('law_id'):
+        return None
+    import law_id
+    return law_id.condition_record(w)
+
+
 def experiment_conditions(w, context=None):
     context = context or {}
     versions = {k: w[k] for k in sorted(w) if k.endswith('_version')}
@@ -753,6 +870,7 @@ def experiment_conditions(w, context=None):
     # the full condition set.  The procedure archive capacity sits
     # inside the procedure_versions record's params, not top level.
     procedure_record = w.get('procedure_versions')
+    emotion_record = w.get('emotion_evolution')
     top_level_conditions = dict(
         history_reactivation_scale=w.get('history_reactivation_scale'),
         history_reactivation_flat_rate=w.get(
@@ -761,13 +879,28 @@ def experiment_conditions(w, context=None):
         procedure_archive_capacity=(
             procedure_record.get('params', {}).get('archive_capacity')
             if isinstance(procedure_record, dict) else None),
+        # Emotion-trait connection conditions (review 141): these
+        # switches and the evolution parameters are set at the top
+        # level / in the emotion_evolution record by configure(),
+        # outside config and assumptions.
+        emotion_transmission_shuffle=w.get(
+            'emotion_transmission_shuffle'),
+        emotion_m1_readout=w.get('emotion_m1_readout'),
+        emotion_m2_readout=w.get('emotion_m2_readout'),
+        emotion_category_competition=w.get(
+            'emotion_category_competition'),
+        emotion_params=(deepcopy(emotion_record.get('params'))
+                        if isinstance(emotion_record, dict) else None),
     )
 
     def _safe_digest(value):
+        # A digest that cannot be computed is reported as an error
+        # marker, not as None (review 143): None means the value
+        # is absent, and the two must not be conflated.
         try:
             return _digest(deepcopy(value))
-        except (TypeError, ValueError):
-            return None
+        except (TypeError, ValueError) as exc:
+            return f'digest-error:{type(exc).__name__}'
 
     conditions = dict(
         version=VERSION,
@@ -809,6 +942,12 @@ def experiment_conditions(w, context=None):
             quasi_parameter_latest=quasi_latest,
             plan=deepcopy(context.get('plan')),
             sealed_manifest=deepcopy(context.get('sealed_manifest')),
+            # The Q6 law-identification settings (review 140),
+            # through law_id.condition_record: only the
+            # condition-defining part, so outcome records stored
+            # under the same key (excluded_actors) do not move
+            # the conditions digest (review 142).
+            law_id=_law_id_condition_record(w),
         ),
         observation=dict(
             data_dictionary_version=DATA_DICTIONARY_VERSION,
@@ -828,6 +967,32 @@ def experiment_conditions(w, context=None):
         ),
     )
     conditions['digest'] = _digest(conditions)
+    # A second digest over only the condition-defining fields
+    # (review 142): the snapshot digest above also covers the
+    # observation point (period, event_seq, the vocabulary seen
+    # so far and the live RNG state), so it changes as a run
+    # progresses. This one excludes every progression-dependent
+    # field, so two snapshots of runs under the same conditions
+    # share it, and runs under different conditions do not.
+    stable_conditions = dict(
+        seed=conditions['seed'],
+        config=conditions['config'],
+        assumptions=conditions['assumptions'],
+        feature_versions=conditions['feature_versions'],
+        experiment_spec_hash=conditions['experiment_spec_hash'],
+        mechanism_catalog=conditions['mechanism_catalog'],
+        generator=conditions['generator'],
+        background=dict(
+            sf_enabled=conditions['background']['sf_enabled'],
+            ordinary_credit_term=conditions['background'][
+                'ordinary_credit_term'],
+            world_laws=conditions['background']['world_laws'],
+            top_level_conditions=conditions['background'][
+                'top_level_conditions'],
+        ),
+        law_id=conditions['interventions']['law_id'],
+    )
+    conditions['conditions_digest'] = _digest(stable_conditions)
     return conditions
 
 

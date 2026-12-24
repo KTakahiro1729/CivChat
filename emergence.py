@@ -41,13 +41,24 @@ def configure(w,catalog=None):
 def digest(value):
     return sha256(json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
 
-def evidence(a,period):
+def evidence(a,period,w=None,actor=None):
     """Only experienced rewards, actual evidence and experienced debt; no omniscience."""
     recent=[m for m in a.get('memories',[])[-8:] if m.get('period',period)>=period-2]
     salient=max(recent,key=lambda m:abs(m.get('reward',.5)-.5),default=None)
-    return dict(experience=deepcopy(salient),arrears=a.get('arrears',0),
-                dissatisfaction=a.get('dissatisfaction',0),
-                evidence=a.get('evidence',[])[-3:])
+    out=dict(experience=deepcopy(salient),arrears=a.get('arrears',0),
+             dissatisfaction=a.get('dissatisfaction',0),
+             evidence=a.get('evidence',[])[-3:])
+    if w is not None and actor is not None and w.get('rule_outcome_feedback_version'):
+        # Q6 #4 connection: the latest causal_outcome in the actor's
+        # experience field, as its own field. a['evidence'] is the
+        # mining evidence store and is not written here.
+        rows=[e for e in w.get('rule_experience',{}).get(actor,[])
+              if e.get('kind')=='causal_outcome']
+        if rows:
+            last=rows[-1]
+            out['rule_outcome']={'achieved':bool(last['detail'].get('achieved')),
+                                 'count':len(rows),'period':last['period']}
+    return out
 
 def opportunities(w,api,living):
     """Independent deterministic draws, not a per-year quota or genius filter."""
@@ -56,7 +67,7 @@ def opportunities(w,api,living):
     first=getattr(api,'first_random',None) or (lambda w,key:api.rng(w,key).random())
     result=[]
     for k in sorted(living):
-        a=w['actors'][k];ev=evidence(a,w['period'])
+        a=w['actors'][k];ev=evidence(a,w['period'],w,k)
         m=ev['experience'] or {}
         novelty=abs(m.get('reward',.5)-.5)*2
         pressure=min(1,ev['dissatisfaction']/8+bool(ev['arrears'])*.25)
@@ -80,6 +91,11 @@ def vector(ev):
          'rest':'rest','maintenance':'focus','work':'drive','production':'drive'}.get(activity)
     out={dim:direction} if dim else {}
     if ev.get('arrears'):out['caution']=max(out.get('caution',0),.4)
+    # Q6 #4: a latest failed rule outcome puts the same caution
+    # floor as arrears (value reused, assumptions ledger #93). The
+    # opportunity rate in opportunities() is deliberately unchanged.
+    rule_outcome=ev.get('rule_outcome') or {}
+    if rule_outcome.get('achieved') is False:out['caution']=max(out.get('caution',0),.4)
     if ev.get('evidence'):out['explore']=max(out.get('explore',0),.25)
     return out
 

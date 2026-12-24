@@ -28,6 +28,17 @@ class Reclassifications(unittest.TestCase):
         self.assertEqual(entry, expected)
         self.assertEqual(self.w, dict(before, reclassification_log=[expected]))
 
+    def test_append_return_value_is_a_copy(self):
+        # U-43: mutating the returned entry must not rewrite the
+        # stored history.
+        entry = reclassifications.append(
+            self.w, change=self.change, basis={}, source='gate')
+        entry['source'] = 'implementation'
+        entry['change']['category'] = '書き換え'
+        stored = reclassifications.entries(self.w)
+        self.assertEqual(stored[0]['source'], 'gate')
+        self.assertEqual(stored[0]['change']['category'], '着想')
+
     def test_invalid_input_leaves_world_unchanged(self):
         self.add_residual()
         before = deepcopy(self.w)

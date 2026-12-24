@@ -31,6 +31,7 @@
 - [naming-rules.md](decisions/naming-rules.md) — 地域規則による名前生成
 - [marriage-as-culture.md](decisions/marriage-as-culture.md) — 婚姻を文化機構に
 - [background-occupation-mix.md](decisions/background-occupation-mix.md) — 背景住民の職業・財務の多様化（init_v2）
+- [occupation-change-income-skills.md](decisions/occupation-change-income-skills.md) — 職業変更で産業区分と所得は追随し、特技は個人の蓄積として残る判断
 - [background-households.md](decisions/background-households.md) — 背景住民の世帯・親族の生成（init_v2）
 - [no-adult-replenishment.md](decisions/no-adult-replenishment.md) — 成人補充の廃止
 - [population-from-tracked-births-deaths.md](decisions/population-from-tracked-births-deaths.md) — 人口を追跡出生・死亡で駆動

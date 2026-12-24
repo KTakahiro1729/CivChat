@@ -35,12 +35,14 @@ class HoldoutViewTests(unittest.TestCase):
                 )
                 self.assertEqual(event, original)
 
-    def test_resolved_event_returns_full_shallow_copy(self):
+    def test_resolved_event_returns_full_deep_copy(self):
         event = dict(self.event, resolved_at=4)
         result = project_event(event, self.boundary)
         self.assertEqual(result, event)
         self.assertIsNot(result, event)
-        self.assertIs(result["meaning"], event["meaning"])
+        self.assertIsNot(result["meaning"], event["meaning"])
+        result["meaning"]["text"] = "changed"
+        self.assertEqual(event["meaning"], {"text": "ask"})
 
     def test_unanswered_request_is_visible_in_full(self):
         self.assertEqual(project_event(self.event, self.boundary), self.event)
@@ -65,14 +67,29 @@ class HoldoutViewTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             self.assertEqual(load_view(root, self.boundary), [])
 
-    def test_load_view_queries_and_sorts_by_id(self):
+    def test_load_view_streams_in_id_order_and_filters(self):
         later_id = dict(self.event, id=3)
-        events = [later_id, dict(self.event, id=2, period=6), self.event]
-        with patch("holdout_view.event_journal.query", return_value={"events": events}) as query:
+        events = [self.event, dict(self.event, id=2, period=6), later_id]
+        with patch("holdout_view.event_journal.iter_events", return_value=iter(events)) as stream:
             self.assertEqual(load_view("root", self.boundary, kind="request", limit=3),
                              [self.event, later_id])
-        query.assert_called_once_with("root", kind="request", limit=3)
-        self.assertEqual([event["id"] for event in events], [3, 2, 1])
+        stream.assert_called_once_with("root")
+
+    def test_load_view_future_events_do_not_push_out_earlier_ones(self):
+        # Review 91: with more than `limit` events after the boundary,
+        # events at or before the boundary must still be returned.
+        future = [dict(self.event, id=i, period=99) for i in range(2, 12)]
+        events = [self.event, *future]
+        with patch("holdout_view.event_journal.iter_events", return_value=iter(events)):
+            self.assertEqual(load_view("root", self.boundary, limit=3), [self.event])
+
+    def test_load_view_limit_counts_visible_events_and_kind_filters(self):
+        other = dict(self.event, id=2, kind="other")
+        third = dict(self.event, id=3)
+        events = [self.event, other, third]
+        with patch("holdout_view.event_journal.iter_events", return_value=iter(events)):
+            self.assertEqual(load_view("root", self.boundary, kind="request", limit=1),
+                             [self.event])
 
     def test_invalid_time_values_raise_value_error(self):
         for key in ("period", "occurred_at", "available_at", "resolved_at", "effective_from"):

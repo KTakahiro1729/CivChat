@@ -45,7 +45,7 @@ O(min(K,N-K,m,N-m))、多数の個体を個別に復元する用途では速度�
 
 ## 使用方法
 
-    python run.py advance --start year0 --out /tmp/conditional --conditional-history --phase off --annual-review off --years 2
+    python run.py advance --start year0 --out /tmp/conditional --conditional-history --experimental --phase off --annual-review off --years 2
     python run.py conditional-detail --run /tmp/conditional --region リュセ --period 8 --kind death
     python run.py conditional-detail --run /tmp/conditional --region リュセ --period 8 --kind person --start-index 0
     python run.py conditional-detail --run /tmp/conditional --region リュセ --period 8 --kind opportunity --start-index 0 --stop-index 100

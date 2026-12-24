@@ -26,7 +26,11 @@ module loads the recognition-side content into it:
   for the same version, a repeal motion is proposed (origin
   'review:prediction_error'). The trigger only detects and opens the
   opportunity; the vote decides (redesign point 1: no reaction
-  tables).
+  tables). The last-review season is recorded per stance version
+  (chain['last_review_by_version']), as this text always stated --
+  an earlier implementation kept one season for the whole chain, so
+  a previous version's review could suppress a new version's first
+  review (large review 2026-12-20, U-32).
 
 Drive point: engine.finish, immediately after
 learning_mining.season_end, and only in worlds with both --learning
@@ -65,6 +69,50 @@ def _retire_official(store, season):
                 del store['active'][key]
 
 
+def build_official_record(store, hyp_id, content, season, period):
+    """The official hypothesis record, in the learning base's shape.
+
+    Registration goes through this one builder (large review
+    2026-12-20, U-31): the field set is exactly the one the learning
+    base's own record construction (learning.review_domain's
+    candidates, learning.teach_candidate's taught candidates) writes
+    -- hyp_id, holder_id, domain_key, form, status, log_evidence,
+    prospective_hits, prospective_trials, origin, evidence_refs,
+    created_season, adopted_season, abandoned_season, last_hit_season
+    -- with the official values filled in (status 'held' from
+    registration, origin 'official_stance', adopted_season the
+    stance's adoption period). If the base's record shape changes,
+    this builder is the single place that must follow it.
+    """
+    return {
+        'hyp_id': hyp_id,
+        'holder_id': store['holder_id'],
+        'domain_key': content['domain_key'],
+        'form': list(content['form']),
+        'status': 'held',
+        'log_evidence': 0.0,
+        'prospective_hits': 0,
+        'prospective_trials': 0,
+        'origin': 'official_stance',
+        'evidence_refs': list(content.get('evidence_refs', [])),
+        'created_season': season,
+        'adopted_season': period,
+        'abandoned_season': None,
+        'last_hit_season': None,
+    }
+
+
+def register_official(store, hyp_id, content, season, period):
+    """Register the official hypothesis in the institution store and
+    make it the store's active hypothesis for its domain. This is
+    the registration procedure sync_official goes through; nothing
+    else in this module writes a hypothesis record directly."""
+    store['hypotheses'][hyp_id] = build_official_record(
+        store, hyp_id, content, season, period)
+    store['active'][content['domain_key']] = hyp_id
+    return store['hypotheses'][hyp_id]
+
+
 def sync_official(w, g, rid, rng, season):
     """Mirror the institution's current stance in its belief store.
 
@@ -83,24 +131,8 @@ def sync_official(w, g, rid, rng, season):
     hyp_id = official_hyp_id(rid, current['version'])
     if hyp_id not in store['hypotheses']:
         _retire_official(store, season)
-        content = current['content']
-        store['hypotheses'][hyp_id] = {
-            'hyp_id': hyp_id,
-            'holder_id': rid,
-            'domain_key': content['domain_key'],
-            'form': list(content['form']),
-            'status': 'held',
-            'log_evidence': 0.0,
-            'prospective_hits': 0,
-            'prospective_trials': 0,
-            'origin': 'official_stance',
-            'evidence_refs': list(content.get('evidence_refs', [])),
-            'created_season': season,
-            'adopted_season': current['period'],
-            'abandoned_season': None,
-            'last_hit_season': None,
-        }
-        store['active'][content['domain_key']] = hyp_id
+        register_official(store, hyp_id, current['content'], season,
+                          current['period'])
     return store
 
 
@@ -109,17 +141,28 @@ def transmit(w, g, rid, store, rng, season, log):
 
     Served members are recorded per stance version in the chain
     state, so a version is never transmitted twice to the same
-    member; a member who already holds the form (their own candidate
-    or held hypothesis) counts as served, because teach_candidate
-    declines and there is nothing to add.
+    member. The record distinguishes the outcome (large review
+    2026-12-20, U-33): 'taught' when teach_candidate created the
+    candidate, 'already_held' when it declined because the member
+    already holds the form as a candidate or held hypothesis (there
+    is nothing to add). A decline for any other reason -- the source
+    not held in the institution store -- is not recorded as served,
+    so a later sweep retries instead of silently dropping the
+    member. Records written before this distinction existed are
+    plain member ids and are read as 'taught'.
     """
     current = stances.current_stance(w, g, 'hypothesis')
     if current is None or store is None:
         return []
     chain = g['stances']['hypothesis']
     served = chain.setdefault('transmitted', {}) \
-        .setdefault(str(current['version']), [])
+        .setdefault(str(current['version']), {})
+    if isinstance(served, list):
+        # Pre-U-33 saves recorded a plain list of member ids.
+        served = {k: 'taught' for k in served}
+        chain['transmitted'][str(current['version'])] = served
     hyp_id = official_hyp_id(rid, current['version'])
+    source = store['hypotheses'].get(hyp_id)
     out = []
     for k in sorted(g['members']):
         if k in served:
@@ -127,10 +170,16 @@ def transmit(w, g, rid, store, rng, season, log):
         receiver = learning.get_store(w, k, 'person', rng)
         new_id = learning.teach_candidate(w, store, receiver, hyp_id,
                                           season, log)
-        served.append(k)
         if new_id is not None:
+            served[k] = 'taught'
             out.append({'kind': 'official_taught', 'hyp_id': new_id,
                         'from': rid, 'to': k})
+        elif source is not None and source['status'] == 'held' \
+                and any(h['domain_key'] == source['domain_key']
+                        and list(h['form']) == list(source['form'])
+                        and h['status'] in ('candidate', 'held')
+                        for h in receiver['hypotheses'].values()):
+            served[k] = 'already_held'
     return out
 
 
@@ -171,7 +220,8 @@ def season_end(w, rng, log, api):
                                       weight=1.0)
         transitions.extend(transmit(w, g, rid, store, rng, season, log))
         chain = g['stances']['hypothesis']
-        last = chain.get('last_review_period')
+        reviews = chain.setdefault('last_review_by_version', {})
+        last = reviews.get(str(current['version']))
         surprise = store['surprise'].get(domain, 0.0)
         if surprise > learning.DEFAULTS['theta_review'] \
                 and (last is None or season - last >= REVIEW_COOLDOWN):
@@ -187,7 +237,7 @@ def season_end(w, rng, log, api):
                         w, api, proposer, rid, 'stance',
                         {'action': 'repeal', 'type': 'hypothesis'},
                         'review:prediction_error', refs=refs):
-                    chain['last_review_period'] = season
+                    reviews[str(current['version'])] = season
                     transitions.append({'kind': 'review_proposed',
                                         'institution': rid})
     return transitions

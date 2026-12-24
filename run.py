@@ -141,22 +141,55 @@ def fork(source,dest):
     if not marker.startswith('season-') or Path(marker).name!=marker:
         raise ValueError('invalid save marker')
     dest.mkdir(parents=True)
-    shutil.copytree(source/marker,dest/marker,copy_function=clone_file)
-    shutil.copy2(source/'LATEST',dest/'LATEST')
-    if (source/'events.sqlite').exists():
-        clone_file(source/'events.sqlite',dest/'events.sqlite')
-        import event_archive
-        event_archive.fork(source,dest)
-    import chunk_storage
-    if (source/'origins').is_dir():shutil.copytree(source/'origins',dest/'origins',copy_function=chunk_storage.link_immutable)
-    chunk_storage.fork_chunks(source,dest,marker)
-    if source==save_dir('year0'):
-        (dest/'evolution_rules').mkdir()
-        readme=BASE/'evolution_rules'/'README.md'
-        if readme.exists():shutil.copy2(readme,dest/'evolution_rules'/'README.md')
-    else:
-        shutil.copytree(rules_dir(source),dest/'evolution_rules',
-                        ignore=shutil.ignore_patterns('__pycache__'),copy_function=clone_file)
+    try:
+        shutil.copytree(source/marker,dest/marker,copy_function=clone_file)
+        if (source/'events.sqlite').exists():
+            import event_archive
+            event_archive.require_closed(source/'events.sqlite')
+            clone_file(source/'events.sqlite',dest/'events.sqlite')
+            event_archive.fork(source,dest)
+        import chunk_storage
+        if (source/'origins').is_dir():shutil.copytree(source/'origins',dest/'origins',copy_function=chunk_storage.link_immutable)
+        chunk_storage.fork_chunks(source,dest,marker)
+        if source==save_dir('year0'):
+            (dest/'evolution_rules').mkdir()
+            readme=BASE/'evolution_rules'/'README.md'
+            if readme.exists():shutil.copy2(readme,dest/'evolution_rules'/'README.md')
+        else:
+            shutil.copytree(rules_dir(source),dest/'evolution_rules',
+                            ignore=shutil.ignore_patterns('__pycache__'),copy_function=clone_file)
+        # Not-yet-absorbed failed-batch residuals live in a run-root
+        # sidecar, not in the checkpoint tree; a branch that does not
+        # carry it observes different residuals from its source after
+        # the next read absorbs the file (review3 G3 #106).
+        import residuals
+        if residuals.failed_path(source).exists():
+            clone_file(residuals.failed_path(source),residuals.failed_path(dest))
+        # LATEST is published last (review3 G3 #108): until this copy
+        # the destination has no marker, so a fork still being built --
+        # or interrupted mid-build -- is never mistaken for a valid
+        # checkpoint by a reader.
+        shutil.copy2(source/'LATEST',dest/'LATEST')
+    except BaseException as exc:
+        # A failed fork must not leave a partial destination behind:
+        # it would look like a completed branch, and the existence
+        # check above would refuse to ever recreate it. dest was
+        # created by this call, so removing it wholesale is safe
+        # (shared chunk files are links; removing dest's entries does
+        # not touch the source). A cleanup failure is itself reported
+        # (review3 G3 #107): silently leaving a partial destination
+        # behind is exactly the failure this block exists to prevent.
+        try:
+            shutil.rmtree(dest)
+        except OSError as cleanup_error:
+            raise RuntimeError(
+                f'fork failed and the partial destination {dest} could '
+                f'not be removed: {cleanup_error}') from exc
+        if dest.exists():
+            raise RuntimeError(
+                f'fork failed and the partial destination {dest} could '
+                'not be removed') from exc
+        raise
 
 def build_plan(args, period):
     if args.schedule:
@@ -215,6 +248,7 @@ def advance(root,w,p,plan,llm=None):
     import engine,event_journal
     while w['period']<target and not gate(w):
         last_saved=w['period']
+        season_events=[]
         with event_journal.Capture(root,w,engine) as journal:
             while w['period']<target and not gate(w):
                 segment=next(x for x in plan['segments'] if w['period']<x['end'])
@@ -225,20 +259,31 @@ def advance(root,w,p,plan,llm=None):
                     if phase=='alternating':
                         w['development_cycle']['origin']=w['period']
                 p=play.advance(w,p,origin_root=root)
+                # The season report is final as advance() returns it: it
+                # describes the world at the end of the season, before
+                # the record layer's history processing below runs.
+                # That processing rewrites recorded history afterwards;
+                # the report is not revised for it. The notification is
+                # therefore built from the report here, but it is only
+                # emitted after play.commit() below has persisted this
+                # batch of seasons: if the history processing or the
+                # commit fails, no notification for an unpersisted
+                # season may already have gone out.
+                r=w['reports'][-1]
+                season_events.append(dict(event='season',period=w['period'],phase=r.get('development_phase'),
+                          adults=r['adult_count'],minors=r['minor_count'],
+                          median_sol=r['median_sol'],events=r['events'],
+                          mining=r.get('mining_program',{}),pending=sum(q['status']=='pending' for q in w['requests'])))
                 if history_base.enabled(w):
                     extinction.sweep(w)
                     history_loss.apply(w)
                     history_loss.reactivate(w)
                     import world_records
                     world_records.apply(w)
-                r=w['reports'][-1]
-                emit(dict(event='season',period=w['period'],phase=r.get('development_phase'),
-                          adults=r['adult_count'],minors=r['minor_count'],
-                          median_sol=r['median_sol'],events=r['events'],
-                          mining=r.get('mining_program',{}),pending=sum(q['status']=='pending' for q in w['requests'])))
                 if plan.get('checkpoint_each_year') and w['period']%4==0:break
             if w['period']!=last_saved:
                 play.commit(root,w,p,journal)
+                for season_event in season_events:emit(season_event)
                 if plan.get('checkpoint_each_year'):
                     emit(dict(event='checkpoint',period=w['period'],marker=(root/'LATEST').read_text().strip()))
     if llm is not None and gate(w)=='creation':

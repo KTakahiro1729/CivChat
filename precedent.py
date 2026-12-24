@@ -93,6 +93,11 @@ def _same_direction(field, precedent_value, value, current):
         if motion_dir == 0 or precedent_dir == 0:
             return None
         return precedent_dir == motion_dir
+    # Categorical fields follow the same rule as numeric ones: a
+    # precedent at the current value (or a motion that does not move
+    # the field) has no direction and contributes nothing.
+    if precedent_value == current or value == current:
+        return None
     return precedent_value == value
 
 

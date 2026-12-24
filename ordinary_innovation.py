@@ -1,6 +1,7 @@
 """Endogenous coordination and learning, independent of the upper-model quota.
 Proposals arise from observed problems, not historical innovation names.
 """
+import money_units
 from collections import defaultdict
 import institutions as inst
 import contracts
@@ -9,7 +10,7 @@ import structural_evolution as se
 
 def enabled(w):return phenomena.enabled(w)
 
-def cushion(a):return max(0,round(a['finances']['annual_expenses']*25*.25))
+def cushion(a):return max(0,money_units.expense_reserve_cents(a['finances']['annual_expenses']))
 
 def afford(w,k,api,h=2,c=0):
     a=w['actors'][k]
@@ -96,6 +97,13 @@ def propose_groups(w,api):
                 if j in old['members']:
                     old['members'].remove(j)
                     old.get('inactive_seasons',{}).pop(j,None)
+                    if structural:
+                        # Keep the per-member group index in step
+                        # with the removal: without this the index
+                        # built at entry still lists the old group
+                        # for a departed member until the next call.
+                        rows=group_by_member.get((j,kind,practice),[])
+                        if old in rows:rows.remove(old)
                     se.departed(old,j,p,'alternative')
                     api.log(w,'institution_leave',actor=j,institution=parent,reason='alternative')
             api.log(w,'institution_alternative',actor=k,institution=rid,parent=parent,reason=dissent)
@@ -130,7 +138,7 @@ def ordinary_contracts(w,api):
                 if b['preferences'].get(target,0)<.5 or any(w['objects'][i]['kind']=='equipment' and w['objects'][i]['owner']==j and w['objects'][i]['units']>0 for i in b['known_objects'][-20:]):continue
                 kind='loan'
             else:
-                if oid in b['known_objects'] or o['price']<=max(0,api.amount(w,j)-cushion(b)) or o['price']>b['finances']['annual_receipts']*25*.1:continue
+                if oid in b['known_objects'] or o['price']<=max(0,api.amount(w,j)-cushion(b)) or o['price']>money_units.quarterly_cents(b['finances']['annual_receipts'])*.1:continue
                 kind='credit_sale'
             if contracts.issue(w,api,k,j,oid,kind,term=term if term is not None else 2):
                 a['hours']-=2;api.log(w,'ordinary_contract',actor=k,peer=j,category=kind);break
@@ -241,8 +249,12 @@ def combine_norms(w,api):
             activities=[norms[x]['activity'],norms[y]['activity']]
             key='norm:'+sha256((x+'|'+y).encode()).hexdigest()[:20]
         if key in beliefs:continue
-        if not structural and cap and key not in norms:
-            if composites>=cap:evict_composite(w,api);composites-=1
+        # No cap eviction on the non-structural path: cap is 0 there
+        # by construction, and non-structural composites are built
+        # only from base norms, so their count is bounded by the
+        # pairs of base norm kinds. (An earlier `cap and ...` guard
+        # here could never fire and has been removed; the live
+        # eviction for the structural path is below.)
         confidence=min(beliefs[x]['confidence'],beliefs[y]['confidence'])*(.9 if structural else .8)
         stance=1. if beliefs[x].get('stance',1)*beliefs[y].get('stance',1)>0 else -1.
         definition=dict(id=key,parents=[x,y],activities=activities,first=p,interpretation=None)

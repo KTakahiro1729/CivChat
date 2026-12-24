@@ -20,7 +20,10 @@ for y in range(5,15):
 with (out/'annual.csv').open('w',newline='',encoding='utf-8-sig') as f:
  c=csv.DictWriter(f,fieldnames=list(rows[0]));c.writeheader();c.writerows(rows)
 total=sum(r['trials'] for r in rows);found=sum(r['originals'] for r in rows)
-lines+=['',f'合計：{total}試行、{found}新規原盤、218創発。開始時の原盤12枚・現金中央値{base["median_sol"]} sol・読者8人。最終時の原盤574枚、現金中央値1079.97 sol、読者30人。','',
+# F-13: every number in the summary line is computed from this run's
+# own rows/reports/world; no fixed values from an earlier run.
+innovations_total=sum(r['innovations'] for r in rows);last_report=reports[-1]
+lines+=['',f'合計：{total}試行、{found}新規原盤、{innovations_total}創発。開始時の原盤{base["physics"]["originals"]}枚・現金中央値{base["median_sol"]} sol・読者{base["physics"]["evidence_readers"]}人。最終時の原盤{rows[-1]["cumulative"]}枚、現金中央値{last_report["median_sol"]} sol、読者{last_report["physics"]["evidence_readers"]}人。','',
 '## 季別進行（時点ごとの正本）','',
 '|年・季|成人/未成年|中央値(sol)|試行|新規原盤|累計原盤|台数|創発|効率/容量/信頼/準備/点検|','|---|---|---:|---:|---:|---:|---:|---:|---|']
 for r in reports:

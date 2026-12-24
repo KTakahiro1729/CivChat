@@ -1,5 +1,6 @@
 """v4.6: independent social transitions, typed activities, bounded local mining."""
 from __future__ import annotations
+import money_units
 import os
 import community as cm
 import civil_life as life
@@ -40,6 +41,7 @@ import causal_opportunities
 import opaque_dynamics
 import econ_records
 import econ_base
+import axiom_records
 import law_id
 from physics.engine import Engine, Branch, Source, Record, Target, Condition, Device
 BASE=Path(__file__).parent
@@ -119,6 +121,14 @@ def log(w,kind,**kw):
         w['events'].append(e)
     if EVENT_SINK is not None:EVENT_SINK(e)
     if kind in emotions.RATES:emotions.observe(w,e,sys.modules[__name__])
+    elif kind=='causal_outcome' and w.get('rule_outcome_feedback_version'):
+        # Q6 #4 connection (default off): queue the result for
+        # season-end experience formation and let affect observe it.
+        # Worlds without the switch take neither branch, so no new
+        # state and no new RNG consumption appear there.
+        import rule_experience
+        rule_experience.note_causal_outcome(w,e)
+        emotions.observe(w,e,sys.modules[__name__])
     if w.get('emergence_version') and kind in ('death','contract_defaulted','mining_upgrade','sale'):
         import emergence
         emergence.observe_event(w,sys.modules[__name__],e)
@@ -132,7 +142,13 @@ def pay(w,a,b,n,reason):
     return execute_pay(w,a,b,n,reason)
 def execute_pay(w,a,b,n,reason):
     assert isinstance(n,int) and n>=0 and a!=b
-    if a!=BG and amount(w,a)<n:return False
+    # B-06 (2026-12-21 review): a latent account is an unresolved
+    # counterparty, like BACKGROUND, not a budget-constrained actor.
+    # Gating its payments on its balance (which starts at 0) while
+    # payments into it were uncapped made it a one-way sink. Neither
+    # direction is gated on the latent balance now; the account may
+    # go negative and the money total is still conserved.
+    if a!=BG and not a.startswith('latent:') and amount(w,a)<n:return False
     w['money'][a]-=n;w['money'][b]+=n
     if n and BG in (a,b):
         led=w.setdefault('background_flows',{})
@@ -156,7 +172,7 @@ def init(seed,actors=1000,log_mode='observed',novelty_budget=40):
         a['skills']={x:v for x,v in a['skills'].items() if isinstance(x,str)}
         for name in a['special']:a['skills'][LIB[name][3]]=.65
         w['money'][k]=cents(a['finances']['cash']);a.update(known_objects=[],hours=0,arrears=0,entries=0,origin='initial',dissatisfaction=0)
-    w['money_initial']=sum(w['money'].values())
+    w['money_initial']=sum(w['money'].values());w['background_opening']=w['money'][BG]
     for l in w['links']:
         text=l['a_view']+l['b_view'];kind='family' if any(s in text for s in ('配偶者','妹。','息子。','姉。')) else 'employment' if any(s in text for s in ('雇用','雇主','従業員','同僚','上司','社員')) else 'business' if any(s in text for s in ('契約','取引','顧客','決済','融資')) else 'acquaintance'
         for a,b in [(l['a'],l['b']),(l['b'],l['a'])]:w['ties'][a+':'+b]={'kind':kind,'trust':.65,'affinity':.6 if kind=='family' else .45,'conflict':0}
@@ -235,6 +251,10 @@ def replenish_adults(w):
     # Initial fill (first begin) always runs; later top-ups only for legacy saves (no marker key).
     return not w.get('no_adult_replenish') or not w.get('adults_filled')
 def begin(w):
+    # Axiom records (C-0): opening holdings and the year-boundary
+    # preference snapshot are taken before anything in the period
+    # moves; both are observation only and consume no randomness.
+    axiom_records.opening_holdings(w)
     p=w['period'];r=rng(w,f'begin:{p}')
     if law_id.active(w):
         # Q6 (b): last period's per-actor production (recorded by
@@ -254,6 +274,15 @@ def begin(w):
         while org_count<w['config']['organizations']:
             reg=r.choices(list(w['regions']),weights=[v['population'] for v in w['regions'].values()])[0];entrants.append(new_org(w,reg,r));org_count+=1
         w['adults_filled']=1
+        if pop_tracked(w) and not demographic_cohorts.enabled(w):
+            # Opening adults for this year's population accounting
+            # (review A-01/A-02): counted at the start of the year,
+            # after the initial fill / top-up above, so the year-end
+            # births-minus-deaths rate is divided by the adults who
+            # were present when the year began -- not by the survivors
+            # left after that year's deaths, migration and majority.
+            opening_adults=Counter(site_region(w,a['location']) for a in w['actors'].values() if live(a) and a['type']=='person')
+            w['population_opening_adults']={'period':p,'adults':{reg:opening_adults[reg] for reg in w['regions']}}
         if entrants:seed_connections(w,entrants,r)
         living=[k for k,a in w['actors'].items() if live(a)]
         mains=[k for k in w['main_ids'] if k in living]
@@ -306,7 +335,12 @@ def begin(w):
     regional_need={}
     for k in living:
         a=w['actors'][k];reg=w['regions'][site_region(w,a['location'])]
-        n=cents(a['finances']['annual_expenses']/4*reg['cost_index']/a.setdefault('cost_base',reg['cost_index'])*.92)
+        # B-05 (2026-12-21 review): public departments 11/12/13 receive
+        # their budget in full (community.budget), so applying the .92
+        # expenditure factor to them as well made a surplus accumulate
+        # every period. The factor stays for everyone else; public
+        # departments spend at the full rate on the expenditure side.
+        n=cents(a['finances']['annual_expenses']/4*reg['cost_index']/a.setdefault('cost_base',reg['cost_index'])*(1 if k in cm.PUBLIC else money_units.DUE_FRACTION_OF_QUARTERLY_EXPENSES))
         a['due']=n
         if a['type']=='person':regional_need[site_region(w,a['location'])]=regional_need.get(site_region(w,a['location']),0)+n
     if 'supply_principle' in w:
@@ -324,6 +358,9 @@ def begin(w):
     # on how much of r the season-opening replenishment and relation
     # seeding happened to consume.
     rng(w,f'queue:{p}').shuffle(living);w['queue']=living[::-1];w['phase']='running'
+    # B05 snapshot after the year-start fill, so entrants of this
+    # year are in the断面; preferences have not moved yet this period.
+    axiom_records.snapshot_preferences(w)
 def partner(w,k,kind,r):
     a=w['actors'][k];opts=[]
     known=w['neighbors'].get(k,[])
@@ -404,7 +441,7 @@ def exchange(w,k,kind,r):
         if o not in b['known_objects']:b['known_objects'].append(o);log(w,'tell',actor=k,peer=j,object=o)
     return j
 def make(w,k,kind,topic,units,price,*,produced_by=None):
-    oid=f'O{len(w["objects"])+1:07}';w['objects'][oid]={'id':oid,'kind':kind,'topic':topic,'creator':k,'owner':k,'units':units,'price':price,'period':w['period']+1};w['actors'][k]['known_objects'].append(oid)
+    oid=f'O{len(w["objects"])+1:07}';w['objects'][oid]={'id':oid,'kind':kind,'topic':topic,'creator':k,'owner':k,'units':units,'price':price,'period':w['period']+1};w['actors'][k]['known_objects'].append(oid);econ_base.record_object_created(w,oid,units)
     if produced_by is not None:
         w['objects'][oid]['produced_by']=produced_by
         log(w,'create_object',actor=k,object=oid,category=kind,units=units,innovation=produced_by)
@@ -412,23 +449,48 @@ def make(w,k,kind,topic,units,price,*,produced_by=None):
     return oid
 def sell(w,k,j,r,kind=None,only=None):
     if law_id.notrade(w):return False
-    options=[oid for oid in w['actors'][k]['known_objects'] if w['objects'][oid]['owner']==k and w['objects'][oid]['units']>0 and (kind is None or w['objects'][oid]['kind']==kind)]
-    if only is not None:options=[i for i in options if i in only]
+    presented=[oid for oid in w['actors'][k]['known_objects'] if w['objects'][oid]['owner']==k and w['objects'][oid]['units']>0 and (kind is None or w['objects'][oid]['kind']==kind)]
+    if only is not None:presented=[i for i in presented if i in only]
+    options=presented
+    willingness={}
     if rf.active(w):
         index=rf.ownership_index(w,j) if len(options)>1 and not w['actors'][j].get('arrears',0) else None
-        options=[i for i in options if rf.willingness(w,j,w['objects'][i],index)>=w['objects'][i]['price']]
-    if not options:return False
+        willingness={i:rf.willingness(w,j,w['objects'][i],index) for i in options}
+        options=[i for i in options if willingness[i]>=w['objects'][i]['price']]
+    def record(chosen_oid,none_category=None):
+        # Axiom records (C-0): the buyer's presented set is the
+        # seller's stock kinds; feasible kinds are those the buyer's
+        # willingness covers. Evaluation is willingness minus price.
+        if not axiom_records.enabled(w):return
+        alternatives=[]
+        for i in presented:
+            o=w['objects'][i]
+            feasible=i in options
+            alternatives.append(dict(
+                key=o['kind'],feasible=feasible,
+                evaluation=(willingness[i]-o['price']
+                            if i in willingness else None),
+                price_cents=o['price'],
+                infeasible_category=None if feasible else 'unaffordable'))
+        axiom_records.record_choice(
+            w,j,'purchase',alternatives,
+            w['objects'][chosen_oid]['kind'] if chosen_oid else None,
+            none_category=none_category)
+    if not options:
+        record(None)
+        return False
     oid=r.choice(options);o=w['objects'][oid];price=o['price']
-    if not pay(w,j,k,price,'物品・利用権の購入'):return False
-    if econ_base.enabled(w):
-        # The pre-check above (options) guarantees the stock is there;
-        # a False here is a stock inconsistency, so fail loudly.
-        assert econ_base.transfer_object(w,k,j,oid,1)
-    else:
-        o['units']-=1;b=w['actors'][j]
-        if oid not in b['known_objects']:b['known_objects'].append(oid)
-        # purchased object remains usable after seller stock decreases
-        b['inventory']=b.get('inventory',{});b['inventory'][oid]=b['inventory'].get(oid,0)+1
+    if not pay(w,j,k,price,'物品・利用権の購入'):
+        record(None,none_category='unaffordable')
+        return False
+    record(oid)
+    # One entrance for the owner-stock -> inventory move, whether or
+    # not the generalized substrate flag is on (review110 B-18); the
+    # move itself is identical either way. The pre-check above
+    # (options) guarantees the stock is there; a False here is a
+    # stock inconsistency, so fail loudly (explicit raise, not
+    # assert, so it also fires under python -O).
+    if not econ_base.transfer_object(w,k,j,oid,1,reason='sale'):raise AssertionError('sell: object leg failed after payment')
     sale_event=log(w,'sale',actor=k,peer=j,object=oid,category=o['kind'],cents=price)
     if econ_records.enabled(w):econ_records.record_sale(w,k,j,oid,price,sale_event)
     return True
@@ -439,12 +501,21 @@ def activity(w,k,name):
         p=clamp(p+.25)
     if name=='production':p=1.0 # routine institutional operation is aggregate, not single on/off
     # performance-based earnings, separate from optional activity spending
-    if name=='family' and not any(w['ties'][k+':'+j]['kind']=='family' and live(w['actors'][j]) for j in w['neighbors'].get(k,[])):return
+    if name=='family' and not any(w['ties'][k+':'+j]['kind']=='family' and live(w['actors'][j]) for j in w['neighbors'].get(k,[])):
+        axiom_records.record_activity_attempt(w,k,name,False,False,p,None,'infeasible_other')
+        return
     index=w['regions'][site_region(w,a['location'])]['cost_index']/a.get('cost_base',100)
     cost=cents(a['finances']['annual_receipts']/4*c*.35*index)
     av=affect.decision_snapshot(w,k,activity=name);a_sources=affect.sources(w,k);baseline=p
     if name!='production':
         p=clamp(p+affect.activity_bias(av,name))
+    # Probability after the affect correction alone. Later corrections
+    # (norm / structural / culture biases, travel-motive bonus) are not
+    # affect effects; the choice record below separates the two so that
+    # flips caused only by non-affect corrections are not attributed to
+    # the actor's emotions.
+    affect_only=p
+    if name!='production':
         if w.get('social_dynamics_version'):
             import ordinary_innovation
             p=clamp(p+ordinary_innovation.norm_bias(w,k,name))
@@ -457,24 +528,41 @@ def activity(w,k,name):
     if name=='travel' and tm.applies(w,a):
         p=clamp(p+tm.bonus(w,k,[x['b'] if x['a']==a['location'] else x['a'] for x in politics.routes(w) if a['location'] in (x['a'],x['b'])]))
     draw=r.random()
-    if a['hours']<min(h,12) or amount(w,k)<cost:return
+    if a['hours']<min(h,12) or amount(w,k)<cost:
+        axiom_records.record_activity_attempt(
+            w,k,name,False,False,p,cost,
+            'unaffordable' if amount(w,k)<cost else 'infeasible_other')
+        return
     if name=='travel':
         times=[round(x['days']*48)+2 for x in politics.routes(w) if a['location'] in (x['a'],x['b'])]
-        if not times or min(times)>a['hours']:return
+        if not times or min(times)>a['hours']:
+            axiom_records.record_activity_attempt(w,k,name,False,False,p,cost,'infeasible_other')
+            return
         h=min(a['hours'],max(h,min(times)))
-    if (draw<baseline)!=(draw<p):affect.record(w,k,'activity_choice',draw<baseline,draw<p,activity=name,base_probability=round(baseline,4),adjusted_probability=round(p,4),source_ids=a_sources)
+    if (draw<baseline)!=(draw<affect_only):
+        # The affect correction alone flipped the choice: an affect effect.
+        # final_probability keeps the fully adjusted value for reference.
+        affect.record(w,k,'activity_choice',draw<baseline,draw<affect_only,activity=name,base_probability=round(baseline,4),adjusted_probability=round(affect_only,4),final_probability=round(p,4),source_ids=a_sources)
+    elif (draw<baseline)!=(draw<p):
+        # Only the non-affect corrections flipped the choice. Recorded
+        # under its own kind, without affect sources, so it never enters
+        # the activity_choice counts or samples.
+        affect.record(w,k,'activity_choice_non_affect',draw<baseline,draw<p,activity=name,base_probability=round(baseline,4),adjusted_probability=round(p,4),source_ids=[])
     affect.consume(w,k)
-    if draw>=p:return
+    if draw>=p:
+        axiom_records.record_activity_attempt(w,k,name,False,True,p,cost)
+        return
+    axiom_records.record_activity_attempt(w,k,name,True,True,p,cost)
     hours=min(h,a['hours']);a['hours']-=hours
     pay(w,k,BG,cost,'活動材料・設備')
     n=max(1,round(hours*rate));bonus=0
     if name in ('work','production','research','maintenance'):
-        oid=None;objects=w['objects'];inventory=a.get('inventory',{});borrowed=a.get('borrowed_equipment',{})
+        oid=None;objects=w['objects']
         modern=rf.active(w);prefer_function=ml.active(w)
         for candidate in a['known_objects']:
             obj=objects[candidate]
             if obj['kind']!='equipment' or (modern and not rf.compatible(obj,a,name)):continue
-            if not ((obj['owner']==k and obj['units']>0) or inventory.get(candidate,0)>0 or borrowed.get(candidate,0)>0):continue
+            if not econ_base.has_holding(w,k,candidate):continue
             if oid is None:oid=candidate
             if not prefer_function or obj.get('function'):
                 oid=candidate;break
@@ -482,11 +570,22 @@ def activity(w,k,name):
             bonus=.06
             if rf.active(w) and w['objects'][oid].get('function'):log(w,'functional_use',actor=k,object=oid,activity=name)
             worn=r.random()<.04
-            if worn:
-                if a.get('inventory',{}).get(oid,0)>0:a['inventory'][oid]-=1
-                elif a.get('borrowed_equipment',{}).get(oid,0)>0:a['borrowed_equipment'][oid]-=1
-                else:w['objects'][oid]['units']-=1
-            log(w,'use_equipment',actor=k,object=oid,activity=name,worn=worn)
+            if axiom_records.enabled(w):
+                # W03 use layer: name the source layer in the same
+                # order consume_holding draws from, with the pool
+                # size before and after any wear.
+                parts=econ_base.holding_parts(a,k,w['objects'][oid])
+                source_layer=next(
+                    (layer for layer in ('inventory','borrowed','owner_stock')
+                     if parts[layer]>0),None)
+                pool_before=parts[source_layer] if source_layer else 0
+                if worn:econ_base.consume_holding(w,k,oid)
+                log(w,'use_equipment',actor=k,object=oid,activity=name,worn=worn,
+                    source_layer=source_layer,pool_units_before=pool_before,
+                    pool_units_after=pool_before-(1 if worn and source_layer else 0))
+            else:
+                if worn:econ_base.consume_holding(w,k,oid)
+                log(w,'use_equipment',actor=k,object=oid,activity=name,worn=worn)
     base_ps=clamp(.30+.6*a['skills'][skill]+bonus)
     ps=clamp(base_ps+affect.performance_bias(av,name))
     draws=[r.random() for _ in range(n)];success=sum(x<ps for x in draws);reward=success/n
@@ -529,7 +628,7 @@ def activity(w,k,name):
                 o=w['objects'][oid];sold=min(o['units'],r.randint(0,done*3))
                 import background
                 sold=background.purchase(w,sys.modules[__name__],k,o['price']*sold,'背景読者の購入',unit=o['price'])//o['price']
-                o['units']-=sold
+                econ_base.record_object_background_sale(w,oid,sold);o['units']-=sold
                 if sold:log(w,'background_sale',actor=k,object=oid,units=sold)
     if name=='learn':
         # Purchased, owned or communicated informational objects can influence skill;
@@ -603,7 +702,7 @@ def execute_rule(w,k,name):
     if any(o['op']=='lab_protocol' for o in rule['ops']) and name in w.get('mining_protocols',{}):return
     if not eligible(w,k,rule) or a['hours']<h or amount(w,k)<c or r.random()>=.5:return
     if rf.active(w):
-        if a.get('arrears',0) or amount(w,k)-c<round(a['finances']['annual_expenses']*25*.25):return
+        if a.get('arrears',0) or amount(w,k)-c<money_units.expense_reserve_cents(a['finances']['annual_expenses']):return
         if any(op['op']=='produce' for op in rule['ops']) and any(w['objects'][i]['owner']==k and w['objects'][i]['topic']==rule['name'] and w['objects'][i]['units']>0 for i in a['known_objects']):return
         w['metrics']['extension_cost_cents']=w['metrics'].get('extension_cost_cents',0)+c
         log(w,'extension_attempt',actor=k,name=name,hours=h,cents=c)
@@ -636,18 +735,61 @@ def execute_rule(w,k,name):
 def pop_tracked(w):
     # World population follows the tracked cohort's births and deaths; old saves keep the fixed regional rates.
     return w.get('pop_tracked')
-def track_population(w,deaths):
+def track_population(w,deaths,opening_adults=None):
     if demographic_cohorts.enabled(w):raise ValueError('sample scaling is forbidden in an authoritative cohort world')
-    # Each tracked adult stands for population/adults of their region: regional growth = (births-deaths)/living adults.
-    adults=Counter(site_region(w,a['location']) for a in w['actors'].values() if live(a) and a['type']=='person')
+    # Each tracked adult stands for population/adults of their region:
+    # regional growth = (births-deaths)/opening adults. The denominator
+    # is the adults present at the start of the year (review A-02):
+    # dividing by the survivors left at year end would shrink the
+    # denominator by exactly the deaths being scaled, overstating the
+    # decline -- and, with minor deaths also in the numerator, could
+    # drive a region's population below zero (review A-01). Direct
+    # callers that pass no opening count get the adults living at the
+    # call, which is the opening count for their accounting step.
+    # Migration during the year and children reaching majority at year
+    # end (community.year) are therefore not in this year's
+    # denominator; they enter next year's opening count. Minor deaths
+    # stay in the numerator, so deaths can still exceed the opening
+    # adults -- the closing population is floored at zero instead.
+    adults=Counter(opening_adults) if opening_adults is not None else Counter(site_region(w,a['location']) for a in w['actors'].values() if live(a) and a['type']=='person')
     births=Counter(site_region(w,c['location']) for c in w['children'].values() if c.get('born')==w['period'])
     for r,reg in w['regions'].items():
         opening=reg['population']
-        reg['population']+=round(opening*(births[r]-deaths[r])/max(1,adults[r]))
+        reg['population']=max(0,opening+round(opening*(births[r]-deaths[r])/max(1,adults[r])))
         if conditional_history.enabled(w):
             conditional_history.record_flow(w,r,opening,reg['population'],births[r],deaths[r],adults[r])
+def _run_season_end_hooks(w):
+    # Optional mechanisms run their season-end processing in this
+    # fixed order, after the year-end demographic processing in
+    # finish() and before the period counter advances. Each hook is
+    # inert unless its own flag is on. The order is part of the
+    # behaviour: do not reorder without treating it as a change.
+    import affect_dynamics;affect_dynamics.record_snapshots(w)
+    import quasi_parameters;quasi_parameters.record(w)
+    if w.get('learning_enabled'):
+        import learning_mining;learning_mining.season_end(w,rng,log)
+        import official_hypothesis;official_hypothesis.season_end(w,rng,log,sys.modules[__name__])
+    import lifecourse;lifecourse.season_end(w,rng,log,sys.modules[__name__])
+    import emotion_evolution;emotion_evolution.season_end(w,rng,log,sys.modules[__name__])
+    import dissonance;dissonance.season_end(w,rng,log,sys.modules[__name__])
+    import constraint_tools;constraint_tools.season_end(w,rng,log,sys.modules[__name__])
+    import institution_links;institution_links.season_end(w,rng,log,sys.modules[__name__])
+    import procedure_versions;procedure_versions.season_end(w,rng,log,sys.modules[__name__])
+    import execution_gas;execution_gas.season_end(w,rng,log,sys.modules[__name__])
+    import cognitive_interface;cognitive_interface.season_end(w,rng,log,sys.modules[__name__])
+    import rule_experience;rule_experience.season_end(w,rng,log,sys.modules[__name__])
+
 def finish(w):
-    p=w['period'];r=rng(w,f'finish:{p}')
+    # Update order within one period, in the order the code below
+    # runs it: (1) background population change when population is
+    # not tracked from births/deaths, (2) background settlement and
+    # market clearing, (3) at year end only: ageing, deaths, minor
+    # deaths, then community.year (births, marriages, relief votes,
+    # migration, children reaching adulthood), then population
+    # tracking, (4) the optional mechanisms' season-end hooks
+    # (_run_season_end_hooks), (5) the period counter advances.
+    p=w['period']
+    r=rng(w,f'finish:{p}')
     if demographic_cohorts.enabled(w) and not pop_tracked(w):raise ValueError('demographic cohorts require population accounting')
     if conditional_history.enabled(w):
         if not pop_tracked(w):raise ValueError('conditional history requires tracked population accounting')
@@ -686,6 +828,19 @@ def finish(w):
             for edge in cohort_migration.row_at(w,p+1).get('shortage_blocked',[]):
                 log(w,'demographic_migration_shortage_blocked',origin=edge['origin'],destination=edge['destination'],
                     count=sum(edge['ages']),provenance='material_shortage_opportunities')
+    opening_adults=None
+    if p%4==3 and pop_tracked(w) and not demographic_cohorts.enabled(w):
+        # This year's opening adults, recorded by begin() at the start
+        # of the year. A world saved before that record existed (or
+        # loaded mid-year) has none for this year; fall back to the
+        # adults living before this year-end death / minor-death /
+        # migration / majority processing, which at least keeps the
+        # dying adults in the denominator for that one year.
+        stored=w.get('population_opening_adults')
+        if isinstance(stored,dict) and stored.get('period')==p-3 and isinstance(stored.get('adults'),dict):
+            opening_adults=stored['adults']
+        else:
+            opening_adults=Counter(site_region(w,a['location']) for a in w['actors'].values() if live(a) and a['type']=='person')
     if p%4==3:
         for a in w['actors'].values():
             if live(a) and a['type']=='person':a['age']+=1
@@ -704,24 +859,15 @@ def finish(w):
         import child_mortality as cmo
         if fixed_age is None and cmo.on(w):
             import bereavement
-            for r,n in cmo.year(w,first_random,sectors.death_factor,pay,log,live,lambda loc:site_region(w,loc),lambda ks:bereavement.mourn_parents(w,ks)).items():deaths[r]+=n
+            for r,n in cmo.year(w,first_random,sectors.death_factor,pay,log,live,lambda loc:site_region(w,loc),lambda ks,dead=None:bereavement.mourn_parents(w,ks,dead)).items():deaths[r]+=n
         cm.year(w,rng,pay,log,relation,new_adult,live)
-        if pop_tracked(w) and not demographic_cohorts.enabled(w):track_population(w,deaths)
-    import affect_dynamics;affect_dynamics.record_snapshots(w)
-    import quasi_parameters;quasi_parameters.record(w)
-    if w.get('learning_enabled'):
-        import learning_mining;learning_mining.season_end(w,rng,log)
-        import official_hypothesis;official_hypothesis.season_end(w,rng,log,sys.modules[__name__])
-    import lifecourse;lifecourse.season_end(w,rng,log,sys.modules[__name__])
-    import emotion_evolution;emotion_evolution.season_end(w,rng,log,sys.modules[__name__])
-    import dissonance;dissonance.season_end(w,rng,log,sys.modules[__name__])
-    import constraint_tools;constraint_tools.season_end(w,rng,log,sys.modules[__name__])
-    import institution_links;institution_links.season_end(w,rng,log,sys.modules[__name__])
-    import procedure_versions;procedure_versions.season_end(w,rng,log,sys.modules[__name__])
-    import execution_gas;execution_gas.season_end(w,rng,log,sys.modules[__name__])
-    import cognitive_interface;cognitive_interface.season_end(w,rng,log,sys.modules[__name__])
-    import rule_experience;rule_experience.season_end(w,rng,log,sys.modules[__name__])
-    w['period']+=1;w['year']=w['period']//4;w['quarter']=w['period']%4;w['phase']='ready'
+        if pop_tracked(w) and not demographic_cohorts.enabled(w):track_population(w,deaths,opening_adults)
+    _run_season_end_hooks(w)
+    axiom_records.flush_activity(w)
+    w['period']+=1
+    w['year']=w['period']//4
+    w['quarter']=w['period']%4
+    w['phase']='ready'
     w['population_history'].append(sum(x['population'] for x in w['regions'].values()))
     for k,a in w['actors'].items():a['finances']['cash']=amount(w,k)/100
 def mine(w,k,physics):
@@ -755,7 +901,73 @@ def mine(w,k,physics):
         w['objects'][oid]['experiment']=dict(trial=rec.original_id,observed=rec.text,realized=actual)
         soc.study(w,k,oid,log)
     log(w,'mining',actor=k,status=rec.status,original=rec.original_id,observed=rec.text,realized=actual,cost=rec.cost);return physics
+def _pay_living_costs(w,k,a,org):
+    """Pay this period's living / operating costs; return the amount
+    paid (or, when collection is stopped, the would-be amount, which
+    the market spent accounting in step() still uses). Sets
+    a['arrears'] to the unpaid remainder."""
+    planned=a.pop('due',0)
+    old_debt=a['arrears']
+    minimum=round(planned*(.60 if org else .80))
+    discretionary=min(planned-minimum,max(0,amount(w,k)-old_debt-minimum))
+    due=minimum+discretionary+old_debt
+    if discretionary<planned-minimum:
+        log(w,'cut_expense',actor=k,cents=planned-minimum-discretionary)
+    paid=min(due,amount(w,k))
+    if law_id.internal(w):
+        # Q6 (b): the living-cost payment goes to the producers of
+        # the household goods (law_id.internal_shares); only the
+        # PUBLIC producers' share still goes to the background
+        # sector. Arrears and the market spent/household_spent
+        # accounting in step() are unchanged.
+        shares,bg_share=law_id.internal_shares(w,k,paid)
+        # A share whose recipient is the payer itself (the payer
+        # is the region's only producer of that industry) is not
+        # paid: pay() requires distinct parties, and the money
+        # simply stays with the payer instead of leaking to the
+        # background sector.
+        for j,n in shares.items():
+            if j!=k:pay(w,k,j,n,'通常生活・組織運営費')
+        if bg_share:pay(w,k,BG,bg_share,'通常生活・組織運営費')
+        a['arrears']=due-paid
+    elif law_id.no_living_cost(w):
+        # Q6 (a): law 12 collection stopped. Nothing is paid and
+        # the unpaid part is not accumulated as arrears (J4 (i));
+        # `paid` still holds the would-be amount so the markets'
+        # spent/household_spent accounting (the affordable
+        # measure's basis, J4 (ii)) is unchanged.
+        a['arrears']=old_debt
+    else:
+        pay(w,k,BG,paid,'通常生活・組織運営費')
+        a['arrears']=due-paid
+    return paid
+
+def _activity_names(w,k,a,org):
+    """The actor's activity names for this period, in run order:
+    special activities first, then the standard set, then any
+    optional activities; duplicates removed keeping first place.
+    Long-term projects are ordered before optional leisure in
+    step(), which may move one name to the front afterwards."""
+    names=list(dict.fromkeys(
+        a['special']
+        +(['maintenance','negotiation','service'] if org
+          else ['family','social','rest','learn','trade'])
+        +(a.get('optional_activities',[])
+          if w.get('social_dynamics_version') else [])))
+    if (not org and politics.enabled(w) and 'civic' not in names
+            and politics.civic_opportunity(w,k,sys.modules[__name__])):
+        names.insert(0,'civic')
+    return names
+
 def step(w,physics=None,pause=False,novelty=True):
+    # One period, in order: (1) when the phase is 'ready', begin()
+    # and the season-start processing; (2) each queued actor in
+    # queue order: work/production, living-cost payment
+    # (_pay_living_costs), the other activities (_activity_names
+    # order), known extensions, then the novelty request check;
+    # (3) the optional whole-world mechanisms; (4) finish(), which
+    # holds the year-end order. This function only moved code into
+    # named helpers (A-14); the order and the values are unchanged.
     mods=evo.modules(w) if evo.active(w) else []
     api=sys.modules[__name__]
     if w['phase']=='ready':
@@ -769,38 +981,19 @@ def step(w,physics=None,pause=False,novelty=True):
         if sf_mode.enabled(w) and ml.active(w):physics=ml.run(w,physics,pay=pay,log=log,rng=rng,live=live,make=make,study=soc.study,api=api)
     if pause and any(x['status']=='pending' for x in w['requests']):return physics,False
     while w['queue']:
-        k=w['queue'].pop();a=w['actors'][k]
+        k=w['queue'].pop()
+        a=w['actors'][k]
         if not live(a):continue
         physics=evo.dispatch(w,physics,mods,'before_actor',api,k)
         org=a['type']=='organization'
         activity(w,k,'production' if org else 'work')
-        planned=a.pop('due',0);old_debt=a['arrears'];minimum=round(planned*(.60 if org else .80));discretionary=min(planned-minimum,max(0,amount(w,k)-old_debt-minimum));due=minimum+discretionary+old_debt
-        if discretionary<planned-minimum:log(w,'cut_expense',actor=k,cents=planned-minimum-discretionary)
-        paid=min(due,amount(w,k))
-        if law_id.internal(w):
-            # Q6 (b): the living-cost payment goes to the producers of
-            # the household goods (law_id.internal_shares); only the
-            # PUBLIC producers' share still goes to the background
-            # sector. Arrears and the market spent/household_spent
-            # accounting below are unchanged.
-            shares,bg_share=law_id.internal_shares(w,k,paid)
-            for j,n in shares.items():pay(w,k,j,n,'通常生活・組織運営費')
-            if bg_share:pay(w,k,BG,bg_share,'通常生活・組織運営費')
-            a['arrears']=due-paid
-        elif law_id.no_living_cost(w):
-            # Q6 (a): law 12 collection stopped. Nothing is paid and
-            # the unpaid part is not accumulated as arrears (J4 (i));
-            # `paid` still holds the would-be amount so the markets'
-            # spent/household_spent accounting (the affordable
-            # measure's basis, J4 (ii)) is unchanged.
-            a['arrears']=old_debt
-        else:
-            pay(w,k,BG,paid,'通常生活・組織運営費');a['arrears']=due-paid
-        # Long-term projects ordered before optional leisure, order otherwise deterministic per actor.
-        names=list(dict.fromkeys(a['special']+(['maintenance','negotiation','service'] if org else ['family','social','rest','learn','trade'])+(a.get('optional_activities',[]) if w.get('social_dynamics_version') else [])))
-        if not org and politics.enabled(w) and 'civic' not in names and politics.civic_opportunity(w,k,sys.modules[__name__]):names.insert(0,'civic')
-        if k not in cm.PUBLIC:w['markets'][a['market']]['spent']+=paid
-        if a['type']=='person':w['markets'][a['market']]['household_spent']=w['markets'][a['market']].get('household_spent',0)+paid
+        paid=_pay_living_costs(w,k,a,org)
+        names=_activity_names(w,k,a,org)
+        if k not in cm.PUBLIC:
+            w['markets'][a['market']]['spent']+=paid
+        if a['type']=='person':
+            market=w['markets'][a['market']]
+            market['household_spent']=market.get('household_spent',0)+paid
         focus=a.get('research_focus')
         if focus:
             choice='research' if focus=='replicate' else 'investment'
@@ -816,7 +1009,7 @@ def step(w,physics=None,pause=False,novelty=True):
                 rule=w['extensions'][rid]
                 if not (rule.get('function') or any(o['op'] in ('organize','lab_protocol') for o in rule['ops'])) or not eligible(w,k,rule):continue
                 h,c=rf.recipe(rule)
-                if h>a['hours'] or a['arrears'] or amount(w,k)-c<round(a['finances']['annual_expenses']*25*.25):continue
+                if h>a['hours'] or a['arrears'] or amount(w,k)-c<money_units.expense_reserve_cents(a['finances']['annual_expenses']):continue
                 if rid in w.get('institutions',{}) or rid in w.get('mining_protocols',{}):continue
                 if any(w['objects'][i]['owner']==k and w['objects'][i]['topic']==rule['name'] and w['objects'][i]['units']>0 for i in a['known_objects']):continue
                 pref=a['preferences'].get(rule.get('function',{}).get('target'),a['preferences'].get('learn',.5))
@@ -826,7 +1019,10 @@ def step(w,physics=None,pause=False,novelty=True):
                 log(w,'extension_priority',actor=k,name=early)
                 execute_rule(w,k,early)
         if life.active(w):life.act(w,k,api)
-        if tm.applies(w,a) and not org:names=names+['travel']
+        # 'travel' may already be in names via optional_activities;
+        # appending it again would run the activity twice on the same
+        # period:actor:name RNG key (A-04).
+        if tm.applies(w,a) and not org and 'travel' not in names:names=names+['travel']
         for name in names:activity(w,k,name)
         for i in range(min(4,len(known))):
             rid=known[(w['period']+i)%len(known)]
@@ -892,13 +1088,17 @@ def audit(w,physics=None):
     opaque_dynamics.audit(w)
     if 'artifact_dependency_version' in w and (type(w['artifact_dependency_version']) is not int or w['artifact_dependency_version']!=1):raise ValueError('invalid artifact dependency version')
     affect_contagion.audit(w)
-    assert sum(w['money'].values())==w['money_initial']
-    assert all(v>=0 for k,v in w['money'].items() if k!=BG)
-    assert all(o['units']>=0 and o['owner'] in w['actors'] for o in w['objects'].values())
-    assert len(set(w['main_ids']+w['sub_ids']))==25 if w['period'] or w['phase']=='running' else True
+    # Explicit raises, not assert: the conservation audit must also
+    # run under python -O (new review B-08). audit_money keeps the
+    # grand total and adds per-account reconciliation (B-16);
+    # latent accounts may go negative (B-06).
+    econ_base.audit_money(w,BG,live)
+    econ_base.audit_objects(w,BG)
+    if w['period'] or w['phase']=='running':
+        if len(set(w['main_ids']+w['sub_ids']))!=25:raise AssertionError('main/sub id count is not 25')
     if w.get('markets'):
         cm.audit(w,live)
-        assert sum(m['exports']-m['imports'] for m in w['markets'].values())==0
+        if sum(m['exports']-m['imports'] for m in w['markets'].values())!=0:raise AssertionError('market exports/imports do not balance')
         for oid,m in w['methods'].items():
             assert m['output']+m['saving']==m['level']
             assert m['level']==(w['methods'][m['parent']]['level']+1 if m['parent'] else 1)

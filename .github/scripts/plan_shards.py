@@ -20,7 +20,11 @@ disk):
   module from the gate.
 - test_run_preparation is split by test case, as before: the module
   is dominated by subprocess run.py preparations, so its cases are
-  enumerated from the source (ast, no import) and dealt separately.
+  enumerated with the unittest loader (in a subprocess, the same
+  isolation as the runner) and dealt separately. Enumerating from
+  the source with ast missed cases that arrive by inheritance or
+  are generated at import time (F-08); the loader sees exactly the
+  cases the runner would run, so none can drop out of the plan.
   The two heavyweight cases in HEAVY_CASES each get a shard of
   their own; the remaining cases of the module ride together at
   the head of the first shared shard. If a named heavyweight case
@@ -39,8 +43,8 @@ test_shard_plan.py).
 """
 
 import argparse
-import ast
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -60,20 +64,36 @@ def discover_modules():
     return mods
 
 
-def enumerate_cases(module):
-    """All dotted test ids of a root module, read from the source
-    with ast so planning never imports the module under test."""
-    path = ROOT / f"{module}.py"
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    cases = []
-    for node in tree.body:
-        if isinstance(node, ast.ClassDef):
-            for item in node.body:
-                if isinstance(item, ast.FunctionDef) and item.name.startswith(
-                    "test_"
-                ):
-                    cases.append(f"{module}.{node.name}.{item.name}")
-    return sorted(cases)
+ENUMERATE_SNIPPET = """
+import json, sys, unittest
+suite = unittest.TestLoader().loadTestsFromName(sys.argv[1])
+ids = []
+def walk(s):
+    for t in s:
+        walk(t) if isinstance(t, unittest.TestSuite) else ids.append(t.id())
+walk(suite)
+print(json.dumps(sorted(ids)))
+"""
+
+
+def enumerate_cases(module, root=ROOT):
+    """All dotted test ids of a root module, as the unittest loader
+    collects them (inheritance and import-time generation included),
+    counted in a subprocess so planning never imports the module
+    under test into this process. A module that cannot be loaded
+    fails the plan loudly instead of silently dropping its cases."""
+    proc = subprocess.run(
+        [sys.executable, "-c", ENUMERATE_SNIPPET, module],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if proc.returncode != 0:
+        raise SystemExit(
+            f"cannot enumerate test cases of {module}:\n{proc.stderr.strip()}"
+        )
+    return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
 def plan(shard_count=6):

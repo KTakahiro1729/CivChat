@@ -92,6 +92,12 @@ def main():
                 ),
                 "ran": sum(e["ran"] for e in entries),
                 "skipped": sum(e["skipped"] for e in entries),
+                "skipped_ids": [
+                    test_id
+                    for e in entries
+                    for test_id in e.get("skipped_ids", [])
+                ],
+                "timed_out": any(e.get("timed_out") for e in entries),
                 "ok": all(e["ok"] for e in entries),
                 "seconds": round(sum(e["seconds"] for e in entries), 2),
                 "tail": "\n".join(

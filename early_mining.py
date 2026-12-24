@@ -103,7 +103,9 @@ def run(w,p,api,study):
                 if w['actors'][k]['hours']>=12 and budget>=8000:
                     p.cash[owner]=api.amount(w,account)//100
                     if p.repair(did,k,owner,w['actors'][k]['hours']):
-                        assert spend(8000,'repair');w['actors'][k]['hours']-=12
+                        paid=spend(8000,'repair')
+                        if not paid:raise AssertionError('repair spend failed')
+                        w['actors'][k]['hours']-=12
                 continue
             if p.down_until.get(did,0)<=p.now:usable.append(did)
         if not usable:return p
@@ -115,7 +117,9 @@ def run(w,p,api,study):
             if w['actors'][k]['hours']>=12 and budget>=8000:
                 p.cash[owner]=api.amount(w,account)//100
                 if p.repair(d.id,k,owner,w['actors'][k]['hours']):
-                    assert spend(8000,'repair');w['actors'][k]['hours']-=12
+                    paid=spend(8000,'repair')
+                    if not paid:raise AssertionError('repair spend failed')
+                    w['actors'][k]['hours']-=12
             return p
         if p.down_until.get(d.id,0)>p.now:return p
     # Train qualified candidates using actual evidence, money and staff time.
@@ -195,7 +199,8 @@ def run(w,p,api,study):
         p.cash[owner]=api.amount(w,account)//100
         r=p.observe(d.id,k,owner,Condition(t,chars));p.advance(t.hour);actual=p._actual[t].text
         if r.cost:
-            assert spend(r.cost*100,'observation');w['physics_meta']['trials']+=1;w['device']['new_experiment_attempts']=w['physics_meta']['trials']
+            if not spend(r.cost*100,'observation'):raise AssertionError('observation spend failed')
+            w['physics_meta']['trials']+=1;w['device']['new_experiment_attempts']=w['physics_meta']['trials']
         row=dict(period=season+1,actor=k,device=d.id,protocol=protocol,family='calibration',target=t.medium,lead_seconds=lead,chars=chars,branch_candidates=2**chars,hours=person_hours,research_axis=(axis if protocol=='phase_stability' else None),status=r.status,observed=r.text,realized=actual,original=r.original_id,cost=r.cost)
         import learning_mining;learning_mining.annotate(w,row,api.rng)
         if protocol=='phase_stability':graph.record(lab,axis,r.status)

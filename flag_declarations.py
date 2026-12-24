@@ -17,6 +17,16 @@ config composition. Derived from it:
 - tools/flag_baseline.CONFIGS and its all_on row
   (derive_baseline_configs).
 
+The `requires` field is the structured form of the dependency the
+help strings state in prose ("requires --stances"): the module
+dependencies procedure_versions -> stances, institution_links ->
+institution_slots and procedure_archive_capacity ->
+procedure_versions are declared here, in this one table, and
+cli_commands/advance validates them through
+dependency_violations() (large review 2026-12-20, U-29). Dependencies
+of flags whose configure() wiring predates this field keep their
+hand-written checks in advance.run() for now.
+
 Species values are provisional transcriptions of the current
 guarantee practice, NOT final classifications (plan 3.9 assigns
 final classification to the unit that touches each flag):
@@ -55,6 +65,7 @@ class Flag:
     rng_domain: object      # None | str (provisional)
     state_keys: object      # None | tuple of world keys set in advance.py
     all_on: object          # None | tuple of value tokens for all_on
+    requires: object = None  # None | tuple of dests this flag depends on
     nargs: object = None    # None | int (multi-value options, e.g. 4)
     year_zero_only: bool = False  # run.py rejects it at period != 0
 
@@ -92,10 +103,10 @@ FLAGS = (
     Flag(options=('--ordinary-credit-term',), dest='ordinary_credit_term', action='store', type_name='int', choices=('__range__', 1, 41), has_default=False, default=None, help='experimental ordinary loan/credit maturity in seasons; independent branch', metavar='1..40', group=None, species='iv', isolated=True, rng_domain=None, state_keys=('ordinary_credit_term',), all_on=('12',)),
     Flag(options=('--background-strength',), dest='background_strength', action='store', type_name='float', choices=None, has_default=False, default=None, help='background sector strength (T4): 1.0 is legacy behaviour, 0 is the closed-economy baseline with no background purchases; independent branch', metavar='FLOAT', group=None, species='iv', isolated=True, rng_domain=None, state_keys=None, all_on=None),
     Flag(options=('--supply-principle',), dest='supply_principle', action='store', type_name=None, choices=('activity', 'need', 'unconditional', 'random', 'relational', 'creative', 'none'), has_default=False, default=None, help='supply principle for the background sector (Q7 experiment): how the seasonal purchase envelope is weighted across actors; activity is the legacy basis, none pays no background purchase; stored in the world at configure time, so continuation segments keep the principle without re-passing the flag; independent branch', metavar=None, group=None, species='i', isolated=True, rng_domain=None, state_keys=('supply_principle',), all_on=None),
-    Flag(options=('--q6-bothstop',), dest='q6_bothstop', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='Q6 law-identification condition (a): stop the living-cost collection side of law 12 (due still fixed, no arrears accrued, household-spent accounting kept); combine with --background-strength 0 for the income side; stored in the world at configure time; new year-zero branch only', metavar=None, group=None, species='i', isolated=True, rng_domain=None, state_keys=('law_id',), all_on=None),
-    Flag(options=('--q6-internal',), dest='q6_internal', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='Q6 law-identification condition (b): internal marketisation on the (a) base: living-cost payments go to the producers of the household goods (basket split, previous-period output proportions, PUBLIC producers excluded) instead of the background sector; stored in the world at configure time; new year-zero branch only', metavar=None, group=None, species='i', isolated=True, rng_domain=None, state_keys=('law_id',), all_on=None),
-    Flag(options=('--q6-noprof',), dest='q6_noprof', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='Q6 law-identification condition (c): the food industry is excluded from the initial world at branch creation and gated out of later entry; stored in the world at configure time; new year-zero branch only', metavar=None, group=None, species='i', isolated=True, rng_domain=None, state_keys=('law_id',), all_on=None),
-    Flag(options=('--q6-notrade',), dest='q6_notrade', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='Q6 law-identification condition (d): inter-actor sales are stopped (engine.sell and society.bargain never execute; social, family and aid exchanges remain); stored in the world at configure time; new year-zero branch only', metavar=None, group=None, species='i', isolated=True, rng_domain=None, state_keys=('law_id',), all_on=None),
+    Flag(options=('--q6-bothstop',), dest='q6_bothstop', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='Q6 law-identification condition (a): stop the living-cost collection side of law 12 (due still fixed, no arrears accrued, household-spent accounting kept); combine with --background-strength 0 for the income side; stored in the world at configure time; new year-zero branch only', metavar=None, group=None, species='i', isolated=True, rng_domain=None, state_keys=('law_id',), all_on=None, year_zero_only=True),
+    Flag(options=('--q6-internal',), dest='q6_internal', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='Q6 law-identification condition (b): internal marketisation on the (a) base: living-cost payments go to the producers of the household goods (basket split, previous-period output proportions, PUBLIC producers excluded) instead of the background sector; stored in the world at configure time; new year-zero branch only', metavar=None, group=None, species='i', isolated=True, rng_domain=None, state_keys=('law_id',), all_on=None, year_zero_only=True),
+    Flag(options=('--q6-noprof',), dest='q6_noprof', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='Q6 law-identification condition (c): the food industry is excluded from the initial world at branch creation and gated out of later entry; stored in the world at configure time; new year-zero branch only', metavar=None, group=None, species='i', isolated=True, rng_domain=None, state_keys=('law_id',), all_on=None, year_zero_only=True),
+    Flag(options=('--q6-notrade',), dest='q6_notrade', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='Q6 law-identification condition (d): inter-actor sales are stopped (engine.sell and society.bargain never execute; social, family and aid exchanges remain); stored in the world at configure time; new year-zero branch only', metavar=None, group=None, species='i', isolated=True, rng_domain=None, state_keys=('law_id',), all_on=None, year_zero_only=True),
     Flag(options=('--prepare-only',), dest='prepare_only', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='commit a new year-zero branch and its plan without advancing a season', metavar=None, group=None, species='iv', isolated=True, rng_domain=None, state_keys=None, all_on=None, year_zero_only=True),
     Flag(options=('--annual-review',), dest='annual_review', action='store', type_name=None, choices=('on', 'off'), has_default=False, default=None, help='external annual review gate only; new independent branch', metavar=None, group=None, species='iv', isolated=False, rng_domain=None, state_keys=None, all_on=('on',)),
     Flag(options=('--sf-off',), dest='sf_off', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='disable future-mining physics in a new year-zero branch', metavar=None, group=None, species='i/ii', isolated=True, rng_domain=None, state_keys=None, all_on=(), year_zero_only=True),
@@ -104,10 +115,10 @@ FLAGS = (
     Flag(options=('--learning-teach-trust-coef',), dest='learning_teach_trust_coef', action='store', type_name='float', choices=None, has_default=False, default=None, help='coefficient of the sender teaching track record in the adoption score for transmitted hypotheses (P5); 0 (default) removes the term; requires --learning-teaching', metavar='FLOAT', group=None, species='iv', isolated=True, rng_domain=None, state_keys=None, all_on=None, year_zero_only=True),
     Flag(options=('--history-records',), dest='history_records', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='enable the P1 history record layer (typed refs, motion ids, symmetric decision records) in a new year-zero branch', metavar=None, group=None, species='iii', isolated=True, rng_domain=None, state_keys=None, all_on=(), year_zero_only=True),
     Flag(options=('--econ-records',), dest='econ_records', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='enable the N1 econ record layer (exchange/obligation vessels, naming acts) in a new year-zero branch', metavar=None, group=None, species='iii', isolated=True, rng_domain=None, state_keys=None, all_on=(), year_zero_only=True),
-    Flag(options=('--econ-base',), dest='econ_base', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='enable the N3 generalized econ substrate (settlement denominations, default medium) in a new year-zero branch', metavar=None, group=None, species='i/ii', isolated=True, rng_domain=None, state_keys=None, all_on=(), year_zero_only=True),
+    Flag(options=('--axiom-records',), dest='axiom_records', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='enable the C-0 axiom-inspection additional records (axiom_record_version=1: choice aggregates for purchase/life goal/activity, contract offers, holding changes, yearly preference snapshots; observation only, consumes no randomness) in a new year-zero branch', metavar=None, group=None, species='iii', isolated=True, rng_domain=None, state_keys=None, all_on=(), year_zero_only=True),
     Flag(options=('--precedent',), dest='precedent', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='enable the P3 precedent reading (A-2: governance votes read the institution archive) in a new year-zero branch; requires --history-records', metavar=None, group=None, species='i/ii', isolated=True, rng_domain=None, state_keys=None, all_on=(), year_zero_only=True),
     Flag(options=('--governance-boundary',), dest='governance_boundary', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='enable the T3 execution boundary (D3: passed governance changes apply together at the end of the vote round, judged under the previous settings, with append-only rule versions) in a new year-zero branch', metavar=None, group=None, species='i/ii', isolated=True, rng_domain=None, state_keys=None, all_on=(), year_zero_only=True),
-    Flag(options=('--background-terms',), dest='background_terms', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='enable the N4 consideration terms for the background sector (level B1: purchases settle in currency and in kind under the recorded supply conditions) in a new year-zero branch; requires --econ-base', metavar=None, group=None, species='i/ii', isolated=True, rng_domain=None, state_keys=None, all_on=(), year_zero_only=True),
+    Flag(options=('--background-terms',), dest='background_terms', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='enable the N4 consideration terms for the background sector (level B1: purchases settle in currency and in kind under the recorded supply conditions) in a new year-zero branch', metavar=None, group=None, species='i/ii', isolated=True, rng_domain=None, state_keys=None, all_on=(), year_zero_only=True),
     Flag(options=('--norm-claims',), dest='norm_claims', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='enable the T5 explicit causal binding for published norm claims (a claim bound to no activity is recorded with binding=None: a record with no effect) in a new year-zero branch', metavar=None, group=None, species='i/ii', isolated=True, rng_domain=None, state_keys=None, all_on=(), year_zero_only=True),
     Flag(options=('--world-records',), dest='world_records', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='enable the N8 in-world records (dictionary compression in world archives, undecodable obligations frozen as residues, evidential/constitutive record modes) in a new year-zero branch; requires --history-records and --econ-records', metavar=None, group=None, species='iii', isolated=True, rng_domain=None, state_keys=None, all_on=(), year_zero_only=True),
     Flag(options=('--stances',), dest='stances', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='enable the P6a ADOPT_STANCE instrument (institutions adopt and repeal official stances through governance motions; content types are registered, stances are versioned) in a new year-zero branch', metavar=None, group=None, species='i/ii', isolated=True, rng_domain=None, state_keys=None, all_on=(), year_zero_only=True),
@@ -119,19 +130,22 @@ FLAGS = (
     Flag(options=('--emotion-shuffle',), dest='emotion_shuffle', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='run every contact transmission with senders drawn from other locations (the P10 drift baseline: same world and rates, transmission only is replaced by the shuffle control); stored in the world at configure time, so continuation segments keep the mode without re-passing the flag; requires --emotion-evolution', metavar=None, group=None, species='i/ii', isolated=False, rng_domain=None, state_keys=None, all_on=None),
     Flag(options=('--emotion-m1-readout',), dest='emotion_m1_readout', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='read the evolved M1 trait rows back into emotion generation (M1 readout connection): emotions.observe uses the bearer\'s evolved M1 row as its tendencies instead of re-deriving them from seed and preferences (no second preference multiplier); bearers without a trait row keep the conventional derivation; stored in the world at configure time, so continuation segments keep the mode without re-passing the flag; requires --emotion-evolution', metavar=None, group=None, species='i/ii', isolated=False, rng_domain=None, state_keys=('emotion_m1_readout',), all_on=None),
     Flag(options=('--emotion-m2-readout',), dest='emotion_m2_readout', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='read the evolved M2 trait rows back into affect-state updates (M2 readout connection): affect_dynamics.ingest uses the bearer\'s evolved M2 row as the base coefficient vector instead of the species VECTORS entry (the affective_culture concept correction still applies on top); bearers without a trait row keep the species vector; stored in the world at configure time, so continuation segments keep the mode without re-passing the flag; requires --emotion-evolution', metavar=None, group=None, species='i/ii', isolated=False, rng_domain=None, state_keys=('emotion_m2_readout',), all_on=None),
-    Flag(options=('--separation-window',), dest='separation_window', action='store', type_name=None, choices=None, has_default=False, default=None, help='declare a separation window between two sites (item 28): while journal period START <= p < END, travel and postal exchange between the pair are suppressed and the window opening/closing is journalled; stored in the world at configure time, so continuation segments keep the window without re-passing the flag; new year-zero branch only', metavar=('SITE_A', 'SITE_B', 'START', 'END'), group=None, species='i/ii', isolated=True, rng_domain=None, state_keys=('separation_window',), all_on=('リュセ市', 'ヴァルノ王都', '2', '4'), nargs=4, year_zero_only=True),
-    Flag(options=('--media',), dest='media', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='enable the N5 media instrument (institutions designate media by function through ADOPT_STANCE; acceptance of objects is learned) in a new year-zero branch; requires --stances', metavar=None, group=None, species='i/ii', isolated=True, rng_domain=None, state_keys=None, all_on=(), year_zero_only=True),
+    Flag(options=('--emotion-category-competition',), dest='emotion_category_competition', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='enable the N-1 category competition between emotion categories (within each bearer, two M1 categories compete each season and tendency moves from the lower to the higher, conserving the bearer total); this switch is the experiment variable of the N-1 comparison (plan 3.9 species (i)); stored in the world at configure time, so continuation segments keep the mode without re-passing the flag; requires --emotion-evolution', metavar=None, group=None, species='i', isolated=False, rng_domain='emotion-evolution:compete', state_keys=('emotion_category_competition',), all_on=None),
+    Flag(options=('--emotion-competition',), dest='emotion_competition', action='store', type_name='float', choices=None, has_default=False, default=None, help='per-season category competition rate for emotion traits (N-1); default 0; requires --emotion-evolution and --emotion-category-competition', metavar='RATE', group=None, species='iv', isolated=False, rng_domain=None, state_keys=None, all_on=None),
+    Flag(options=('--separation-window',), dest='separation_window', action='store', type_name=None, choices=None, has_default=False, default=None, help='declare a separation window between two sites (item 28): while journal period START <= p < END, travel, postal exchange and migration between the pair are suppressed and the window opening/closing is journalled; stored in the world at configure time, so continuation segments keep the window without re-passing the flag; new year-zero branch only', metavar=('SITE_A', 'SITE_B', 'START', 'END'), group=None, species='i/ii', isolated=True, rng_domain=None, state_keys=('separation_window',), all_on=('リュセ市', 'ヴァルノ王都', '2', '4'), nargs=4, year_zero_only=True),
+    Flag(options=('--media',), dest='media', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='enable the N5 media instrument (institutions designate media by function through ADOPT_STANCE; acceptance of objects is learned) in a new year-zero branch; requires --stances; when the designation states dues_units, dues settle in the designated object through media.settle and members short of stock pay cash; a designation without dues_units leaves dues in cash', metavar=None, group=None, species='i/ii', isolated=True, rng_domain=None, state_keys=None, all_on=(), year_zero_only=True),
     Flag(options=('--dissonance',), dest='dissonance', action='store_true', type_name=None, choices=None, has_default=False, default=None, help="enable the P6c dissonance detection (an official stance whose implied predictions do worse than a member's own belief on the member's own evidence is recorded as a dissonance, with its resolution path observed) in a new year-zero branch; requires --learning and --stances", metavar=None, group=None, species='i/ii', isolated=False, rng_domain=None, state_keys=None, all_on=None),
     Flag(options=('--constraint-tools',), dest='constraint_tools', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='enable the P7 constraint tools (institutions adopt catalog tools through ADOPT_STANCE: automatic motion fees and review cycles, discretionary dissonance fines; the catalog is a closed schema, which is the physical boundary check) in a new year-zero branch; requires --stances', metavar=None, group=None, species='i/ii', isolated=False, rng_domain=None, state_keys=None, all_on=()),
-    Flag(options=('--stance-proposals',), dest='stance_proposals', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='enable the stance adoption proposer (governance endogenous motions may propose adopting a hypothesis shared by a majority of belief-holding members, or a catalog constraint tool, as an official stance; the proposal is only a motion and adoption is still decided by the vote) in a new year-zero branch; requires --stances', metavar=None, group=None, species='i/ii', isolated=False, rng_domain=None, state_keys=None, all_on=None),
-    Flag(options=('--prices',), dest='prices', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='enable the N6 generalized prices and activity costs (a price is an exchange condition between objects; a single-medium price table exists only under a medium designation; costs are denominated in cash, objects or time) in a new year-zero branch', metavar=None, group=None, species='i/ii', isolated=False, rng_domain=None, state_keys=None, all_on=()),
-    Flag(options=('--institution-links',), dest='institution_links', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='enable the N11 cross-cutting institution transitions (conditional multi-operation transitions over all slots, inheritance as a cross transition, multi-parent lineage DAG, three separate legitimacy records with no world-level verdict) in a new year-zero branch; requires --institution-slots', metavar=None, group=None, species='i/ii', isolated=False, rng_domain=None, state_keys=None, all_on=()),
-    Flag(options=('--procedure-versions',), dest='procedure_versions', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='enable the N12 procedure versions (procedures adopted as stances form an immutable version chain; changes take effect from the next execution boundary and are judged under the old procedure; the world-internal archive mirror can lose versions, making validity unconfirmable as a recorded state) in a new year-zero branch; requires --stances', metavar=None, group=None, species='i/ii', isolated=False, rng_domain=None, state_keys=None, all_on=()),
-    Flag(options=('--procedure-archive-capacity',), dest='procedure_archive_capacity', action='store', type_name='int', choices=None, has_default=False, default=None, help='bound each world-internal procedure archive mirror to N versions, oldest shed first (N12); requires --procedure-versions', metavar='N', group=None, species='iv', isolated=False, rng_domain=None, state_keys=None, all_on=None),
+    Flag(options=('--stance-proposals',), dest='stance_proposals', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='enable the stance adoption proposer (governance endogenous motions may propose adopting a hypothesis shared by a majority of belief-holding members, a medium designating an object held by a majority of members when --media is also enabled, or a catalog constraint tool, as an official stance; the proposal is only a motion and adoption is still decided by the vote) in a new year-zero branch; requires --stances', metavar=None, group=None, species='i/ii', isolated=False, rng_domain=None, state_keys=None, all_on=None, year_zero_only=True),
+    Flag(options=('--prices',), dest='prices', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='enable the N6 generalized prices and activity costs (a price is an exchange condition between objects; a single-medium price table exists only under a medium designation; costs are denominated in cash, objects or time) in a new year-zero branch; enabling the layer only -- no run-path settlement calls prices.settle_at_price yet', metavar=None, group=None, species='i/ii', isolated=False, rng_domain=None, state_keys=None, all_on=()),
+    Flag(options=('--institution-links',), dest='institution_links', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='enable the N11 cross-cutting institution transitions (conditional multi-operation transitions over all slots, inheritance as a cross transition, multi-parent lineage DAG, three separate legitimacy records with no world-level verdict) in a new year-zero branch; requires --institution-slots', metavar=None, group=None, species='i/ii', isolated=False, rng_domain=None, state_keys=None, all_on=(), requires=('institution_slots',)),
+    Flag(options=('--procedure-versions',), dest='procedure_versions', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='enable the N12 procedure versions (procedures adopted as stances form an immutable version chain; changes take effect from the next execution boundary and are judged under the old procedure; the world-internal archive mirror can lose versions, making validity unconfirmable as a recorded state) in a new year-zero branch; requires --stances', metavar=None, group=None, species='i/ii', isolated=False, rng_domain=None, state_keys=None, all_on=(), requires=('stances',)),
+    Flag(options=('--procedure-archive-capacity',), dest='procedure_archive_capacity', action='store', type_name='int', choices=None, has_default=False, default=None, help='bound each world-internal procedure archive mirror to N versions, oldest shed first (N12); requires --procedure-versions', metavar='N', group=None, species='iv', isolated=False, rng_domain=None, state_keys=None, all_on=None, requires=('procedure_versions',)),
     Flag(options=('--execution-gas',), dest='execution_gas', action='store_true', type_name=None, choices=None, has_default=False, default=None, help="enable the N13 in-world execution gas (basic operations actually performed are metered; with influence above zero their cost is charged to members' time and archive capacity) in a new year-zero branch", metavar=None, group=None, species='i/ii', isolated=False, rng_domain=None, state_keys=None, all_on=()),
     Flag(options=('--execution-gas-influence',), dest='execution_gas_influence', action='store', type_name='float', choices=None, has_default=False, default=None, help='quasi-parameter: how strongly execution gas bites into in-world resources (N13); 0 (default) is the no-gas control condition; requires --execution-gas', metavar='FLOAT', group=None, species='iv', isolated=False, rng_domain=None, state_keys=None, all_on=None),
     Flag(options=('--cognitive-interface',), dest='cognitive_interface', action='store_true', type_name=None, choices=None, has_default=False, default=None, help="enable the N14 cognitive interface (a bounded bias from official stances to members' learning, mediated only by learned trust in the institution as a source; officialness itself carries no weight) in a new year-zero branch; requires --learning and --stances", metavar=None, group=None, species='i/ii', isolated=False, rng_domain=None, state_keys=None, all_on=()),
     Flag(options=('--rule-experience',), dest='rule_experience', action='store_true', type_name=None, choices=None, has_default=False, default=None, help="enable the L1-experience layer (rule outcomes recorded with their parties -- votes, institution dissolution/merger, archive and teacher loss -- enter the parties' experience fields, with a disposition readout for experience-based judgment) in a new year-zero branch; requires --learning", metavar=None, group=None, species='i/ii', isolated=False, rng_domain=None, state_keys=None, all_on=()),
+    Flag(options=('--rule-outcome-feedback',), dest='rule_outcome_feedback', action='store_true', type_name=None, choices=None, has_default=False, default=None, help="enable the Q6 #4 connection (causal_outcome results enter the actor's experience field and memories at season end, affect observes them at the innovation_attempt rate, and emergence evidence carries the latest outcome into the vector caution floor) in a new year-zero branch; stored in the world at configure time, so continuation segments keep the mode without re-passing the flag; requires --learning and --rule-experience", metavar=None, group=None, species='i/ii', isolated=False, rng_domain=None, state_keys=('rule_outcome_feedback_version',), all_on=None, requires=('learning', 'rule_experience'), year_zero_only=True),
     Flag(options=('--institution-slots',), dest='institution_slots', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='enable the N10 slot expression of institutions (the existing kinds re-expressed as functional slot presets, scope set independently of membership, inter-institution relations recorded) in a new year-zero branch', metavar=None, group=None, species='i/ii', isolated=True, rng_domain=None, state_keys=None, all_on=(), year_zero_only=True),
     Flag(options=('--history-loss',), dest='history_loss', action='store_true', type_name=None, choices=None, has_default=False, default=None, help='enable the P4 loss application (belief.lost for dead bearers, archive loss for dissolved institutions) in a new year-zero branch; requires --history-records', metavar=None, group=None, species='i/ii', isolated=True, rng_domain=None, state_keys=None, all_on=(), year_zero_only=True),
     Flag(options=('--history-archive-capacity',), dest='history_archive_capacity', action='store', type_name='int', choices=None, has_default=False, default=None, help='bound each recorded institution archive to N total rows (history + motions; shed by record-kind priority -- history rows first, then motion rows, oldest first within each kind) in a new year-zero branch; requires --history-loss', metavar='N', group=None, species='iv', isolated=True, rng_domain=None, state_keys=None, all_on=('5',), year_zero_only=True),
@@ -164,13 +178,13 @@ BY_OPTION = {opt: f for f in FLAGS for opt in f.options}
 # checked against the per-flag declarations by test_flag_declarations
 # (a flag declaring isolated/all_on membership must appear here and
 # vice versa, so the two can never drift apart silently).
-ISOLATED_ORDER = ('demographic_cohorts', 'cohort_migration', 'conditional_history', 'causal_opportunities', 'opaque_dynamics', 'mortality_law', 'law_knowledge', 'law_credit_response', 'prepare_only', 'affect_contagion', 'ordinary_credit_term', 'background_strength', 'supply_principle', 'q6_bothstop', 'q6_internal', 'q6_noprof', 'q6_notrade', 'sf_off', 'learning', 'learning_teaching', 'learning_teach_trust_coef', 'history_records', 'econ_records', 'econ_base', 'precedent', 'governance_boundary', 'background_terms', 'history_loss', 'history_archive_capacity', 'history_reactivation_scale', 'history_reactivation_flat_rate', 'norm_claims', 'world_records', 'stances', 'lifecourse', 'media', 'institution_slots', 'separation_window')
-ALL_ON_ORDER = ('sf_off', 'learning', 'learning_teaching', 'history_records', 'precedent', 'governance_boundary', 'econ_records', 'econ_base', 'background_terms', 'history_loss', 'norm_claims', 'world_records', 'affect_contagion', 'political_history', 'diplomatic_negotiation', 'demographic_cohorts', 'cohort_migration', 'material_economy', 'conditional_history', 'causal_opportunities', 'opaque_dynamics', 'functional_culture', 'relational_emergence', 'structural_evolution', 'affective_culture', 'ordinary_credit_term', 'observe_count', 'observe_log', 'mortality_law', 'innovation_randomness', 'annual_review', 'stances', 'lifecourse', 'media', 'institution_slots', 'institution_links', 'procedure_versions', 'execution_gas', 'cognitive_interface', 'rule_experience', 'constraint_tools', 'prices', 'timing', 'history_archive_capacity', 'separation_window')
+ISOLATED_ORDER = ('demographic_cohorts', 'cohort_migration', 'conditional_history', 'causal_opportunities', 'opaque_dynamics', 'mortality_law', 'law_knowledge', 'law_credit_response', 'prepare_only', 'affect_contagion', 'ordinary_credit_term', 'background_strength', 'supply_principle', 'q6_bothstop', 'q6_internal', 'q6_noprof', 'q6_notrade', 'sf_off', 'learning', 'learning_teaching', 'learning_teach_trust_coef', 'history_records', 'econ_records', 'axiom_records', 'precedent', 'governance_boundary', 'background_terms', 'history_loss', 'history_archive_capacity', 'history_reactivation_scale', 'history_reactivation_flat_rate', 'norm_claims', 'world_records', 'stances', 'lifecourse', 'media', 'institution_slots', 'separation_window')
+ALL_ON_ORDER = ('sf_off', 'learning', 'learning_teaching', 'history_records', 'precedent', 'governance_boundary', 'econ_records', 'axiom_records', 'background_terms', 'history_loss', 'norm_claims', 'world_records', 'affect_contagion', 'political_history', 'diplomatic_negotiation', 'demographic_cohorts', 'cohort_migration', 'material_economy', 'conditional_history', 'causal_opportunities', 'opaque_dynamics', 'functional_culture', 'relational_emergence', 'structural_evolution', 'affective_culture', 'ordinary_credit_term', 'observe_count', 'observe_log', 'mortality_law', 'innovation_randomness', 'annual_review', 'stances', 'lifecourse', 'media', 'institution_slots', 'institution_links', 'procedure_versions', 'execution_gas', 'cognitive_interface', 'rule_experience', 'constraint_tools', 'prices', 'timing', 'history_archive_capacity', 'separation_window')
 # Order of the pre-derivation hand-written year-zero check in
 # advance.run() (the period != 0 rejection). Kept as data for the same
 # reason as ISOLATED_ORDER: test_flag_declarations checks it against
 # the per-flag year_zero_only declarations.
-YEAR_ZERO_ORDER = ('prepare_only', 'sf_off', 'learning', 'learning_teaching', 'learning_teach_trust_coef', 'history_records', 'econ_records', 'econ_base', 'precedent', 'governance_boundary', 'background_terms', 'history_loss', 'history_archive_capacity', 'history_reactivation_scale', 'history_reactivation_flat_rate', 'norm_claims', 'world_records', 'stances', 'lifecourse', 'media', 'institution_slots', 'separation_window')
+YEAR_ZERO_ORDER = ('prepare_only', 'sf_off', 'learning', 'learning_teaching', 'learning_teach_trust_coef', 'history_records', 'econ_records', 'axiom_records', 'precedent', 'governance_boundary', 'background_terms', 'history_loss', 'history_archive_capacity', 'history_reactivation_scale', 'history_reactivation_flat_rate', 'norm_claims', 'world_records', 'stances', 'lifecourse', 'media', 'institution_slots', 'separation_window', 'q6_bothstop', 'q6_internal', 'q6_noprof', 'q6_notrade', 'stance_proposals', 'rule_outcome_feedback')
 
 # flag_baseline config composition: (name, steps, needs_experimental).
 # Each step is (dest, value-or-None). The all_on row has steps=None:
@@ -192,6 +206,7 @@ BASELINE_CONFIGS = (
     ('emotion_shuffle', (('stances', None), ('emotion_evolution', None), ('emotion_transmission', '0.3'), ('emotion_shuffle', None)), True),
     ('emotion_m1_readout', (('stances', None), ('emotion_evolution', None), ('emotion_transmission', '0.3'), ('emotion_m1_readout', None)), True),
     ('emotion_m2_readout', (('stances', None), ('emotion_evolution', None), ('emotion_transmission', '0.3'), ('emotion_copy_error', '0.3'), ('emotion_m2_readout', None)), True),
+    ('emotion_competition', (('stances', None), ('emotion_evolution', None), ('emotion_category_competition', None), ('emotion_competition', '1.0')), True),
     ('separation_window', (('separation_window', ('リュセ市', 'ヴァルノ王都', '2', '4')),), True),
     ('dissonance', (('learning', None), ('stances', None), ('dissonance', None)), True),
     ('constraint_tools', (('stances', None), ('constraint_tools', None)), True),
@@ -200,16 +215,18 @@ BASELINE_CONFIGS = (
     ('institution_links', (('institution_slots', None), ('institution_links', None)), True),
     ('procedure_versions', (('stances', None), ('procedure_versions', None)), True),
     ('execution_gas', (('execution_gas', None),), True),
+    ('execution_gas_influence', (('execution_gas', None), ('execution_gas_influence', '1.0')), True),
     ('cognitive_interface', (('learning', None), ('stances', None), ('cognitive_interface', None)), True),
     ('rule_experience', (('learning', None), ('history_records', None), ('rule_experience', None)), True),
+    ('rule_outcome_feedback', (('learning', None), ('history_records', None), ('rule_experience', None), ('rule_outcome_feedback', None)), True),
     ('media', (('stances', None), ('media', None)), True),
     ('institution_slots', (('institution_slots', None),), True),
     ('history_loss', (('history_records', None), ('history_loss', None)), True),
     ('history_loss_capacity', (('history_records', None), ('history_loss', None), ('history_archive_capacity', '5')), True),
     ('history_loss_reactivation', (('history_records', None), ('history_loss', None), ('history_reactivation_scale', '2')), True),
     ('econ_records', (('econ_records', None),), True),
-    ('econ_base', (('econ_records', None), ('econ_base', None)), True),
-    ('background_terms', (('econ_records', None), ('econ_base', None), ('background_terms', None)), True),
+    ('axiom_records', (('axiom_records', None),), True),
+    ('background_terms', (('econ_records', None), ('background_terms', None)), True),
     ('supply_principle_unconditional', (('supply_principle', 'unconditional'),), True),
     ('q6_bothstop', (('q6_bothstop', None),), True),
     ('q6_internal', (('q6_internal', None),), True),
@@ -277,6 +294,25 @@ def _active(flag, value):
     return value is not None
 
 
+def dependency_violations(namespace):
+    """(flag option, missing dependency option) pairs, in declaration
+    order, for every active flag whose declared `requires` dependency
+    is not active. Only flags that declare `requires` are checked
+    here; the remaining hand-written checks in advance.run() are
+    untouched."""
+    values = {flag.dest: getattr(namespace, flag.dest, None)
+              for flag in FLAGS}
+    out = []
+    for flag in FLAGS:
+        if not flag.requires or not _active(flag, values[flag.dest]):
+            continue
+        for dep in flag.requires:
+            dep_flag = BY_DEST[dep]
+            if not _active(dep_flag, values[dep]):
+                out.append((flag.options[0], dep_flag.options[0]))
+    return out
+
+
 def isolated_names(namespace):
     """Option strings of active isolated flags, in declaration order
     (the order of the pre-unification hand-written list)."""
@@ -296,6 +332,14 @@ def year_zero_names(namespace):
             if _active(BY_DEST[dest], getattr(namespace, dest))]
 
 
+def _value_count(flag):
+    if flag.action == 'store_true':
+        return 0
+    if flag.nargs is not None:
+        return flag.nargs
+    return 1
+
+
 def year_zero_value_counts():
     """{option string: number of separate value tokens} for every
     year-zero-only flag, derived from the argparse shape: 0 for
@@ -303,16 +347,37 @@ def year_zero_value_counts():
     stripper (.github/scripts/sim_chain.py) drops exactly this many
     value tokens with the flag, so a multi-value flag such as
     --separation-window (nargs=4) is stripped whole."""
-    counts = {}
-    for dest in YEAR_ZERO_ORDER:
-        f = BY_DEST[dest]
-        if f.action == 'store_true':
-            counts[f.options[0]] = 0
-        elif f.nargs is not None:
-            counts[f.options[0]] = f.nargs
-        else:
-            counts[f.options[0]] = 1
-    return counts
+    return {BY_DEST[dest].options[0]: _value_count(BY_DEST[dest])
+            for dest in YEAR_ZERO_ORDER}
+
+
+def continuation_strip_value_counts():
+    """{option string: value-token count} for every flag a
+    continuation segment must not be passed: the year-zero-only flags
+    plus, transitively, every flag whose declared `requires`
+    dependency is in that set.
+
+    A dependent flag left behind after its year-zero-only dependency
+    was stripped fails advance's dependency validation (the base3
+    segment-2 failure, 2026-12-24: --institution-links requires
+    --institution-slots, --procedure-versions requires --stances).
+    Dropping the dependents too does not change the world: both
+    layers were configured in segment 1, their state stays in the
+    world, and configure is idempotent (version re-set and
+    setdefault; a stored procedure archive capacity is left
+    untouched when the flag is absent)."""
+    strip = set(YEAR_ZERO_ORDER)
+    changed = True
+    while changed:
+        changed = False
+        for flag in FLAGS:
+            if flag.dest in strip or not flag.requires:
+                continue
+            if any(dep in strip for dep in flag.requires):
+                strip.add(flag.dest)
+                changed = True
+    return {BY_DEST[dest].options[0]: _value_count(BY_DEST[dest])
+            for dest in strip}
 
 
 def all_on_steps():

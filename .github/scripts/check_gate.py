@@ -20,6 +20,13 @@ the files on disk:
    loader finds, counted independently of the run) equals
    executed + skipped, where executed = ran - skipped. The merged
    totals must likewise equal the sums over the module entries.
+4. Skips are allowlisted by test id (F-01): every skipped test
+   recorded by the runner must be in ALLOWED_SKIPS, with the reason
+   it cannot run in CI. A new skip -- or a test that starts
+   skipping because its environment broke -- fails the gate instead
+   of passing unnoticed. Allowlisted tests that do run (the
+   environment is present after all) are fine; the list is a
+   ceiling, not an expectation.
 
 Adding or removing tests or modules never requires updating this
 script or the workflow: the shard assignment is generated from the
@@ -38,6 +45,25 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
+# Tests that cannot run on a CI runner, by dotted id, with the
+# reason. Adding an entry is a deliberate decision that the test
+# does not gate anything in CI; keep the reason concrete.
+ALLOWED_SKIPS = {
+    "test_v48.V48.test_resume_and_queue":
+        "requires the local year-4 checkpoint under run/",
+    "test_v49.V49.test_unrestricted_and_executable":
+        "requires the local year-4 checkpoint under run/",
+    "test_local_llm_gemini.RealHelperIntegration.test_real_helper_passes_check_available":
+        "requires the local gemini helper, not installed on CI runners",
+    # E-19 remainder: CI does not build the native RNG yet, because
+    # the workflow change that adds the build step cannot be pushed
+    # with the current token (no Workflows permission). Remove this
+    # entry in the same change that lands the workflow step; the
+    # gate then proves the native side runs.
+    "test_native_storage.NativeStorage.test_native_seed_boundaries_and_bytes":
+        "native RNG not built in CI yet (E-19 workflow change pending)",
+}
+
 
 def discover_modules():
     mods = sorted(p.stem for p in ROOT.glob("test_*.py"))
@@ -46,11 +72,8 @@ def discover_modules():
     return mods
 
 
-def main():
-    results_path = (
-        Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "ci-results.json"
-    )
-    data = json.loads(results_path.read_text(encoding="utf-8"))
+def check(data, expected=None):
+    """Return (problems, totals, module_count) for merged results."""
     problems = []
 
     failed = data.get("failed_modules") or []
@@ -64,7 +87,8 @@ def main():
             problems.append(f"{module}: duplicate module entry in results")
         by_module.setdefault(module, []).append(entry)
 
-    expected = set(discover_modules())
+    if expected is None:
+        expected = set(discover_modules())
     actual = set(by_module)
     for module in sorted(expected - actual):
         problems.append(
@@ -85,6 +109,22 @@ def main():
         ran = sum(e["ran"] for e in entries)
         skipped = sum(e["skipped"] for e in entries)
         executed = ran - skipped
+        skipped_ids = [
+            test_id for e in entries for test_id in e.get("skipped_ids", [])
+        ]
+        if skipped and len(skipped_ids) != skipped:
+            problems.append(
+                f"{module}: skipped={skipped} but "
+                f"{len(skipped_ids)} skipped test id(s) recorded "
+                "(runner predates skipped-id recording?)"
+            )
+        for test_id in skipped_ids:
+            if test_id not in ALLOWED_SKIPS:
+                problems.append(
+                    f"{module}: skipped test {test_id} is not on the "
+                    "skip allowlist (check_gate.ALLOWED_SKIPS); either "
+                    "make it run in CI or allowlist it with a reason"
+                )
         if any(v < 0 for v in collected_values):
             problems.append(
                 f"{module}: collected count unavailable "
@@ -121,16 +161,25 @@ def main():
                 f"sum to {totals[key]}"
             )
 
+    return problems, totals, len(actual)
+
+
+def main():
+    results_path = (
+        Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "ci-results.json"
+    )
+    data = json.loads(results_path.read_text(encoding="utf-8"))
+    problems, totals, module_count = check(data)
     if problems:
         for problem in problems:
             print(f"PROBLEM: {problem}")
         print(f"GATE CHECK: FAILED ({len(problems)} problem(s))")
         return 1
     print(
-        f"GATE CHECK: OK (modules={len(actual)} "
+        f"GATE CHECK: OK (modules={module_count} "
         f"collected={totals['collected']} ran={totals['ran']} "
-        f"skipped={totals['skipped']}, no failed modules, "
-        "coverage and self-consistency hold)"
+        f"skipped={totals['skipped']} (all allowlisted), "
+        "no failed modules, coverage and self-consistency hold)"
     )
     return 0
 

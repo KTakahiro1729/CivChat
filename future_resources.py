@@ -3,6 +3,7 @@
 The model commits the *realized* ordinary-world transaction, not the mined
 (erased) branch. Long seasonal experiments are not past/future physical cards.
 """
+import money_units
 from fractions import Fraction as F
 from dataclasses import replace
 from physics.engine import Branch,Source,Record,Target,Condition,parent_order
@@ -47,7 +48,7 @@ def run(w,p,api,spend=None,budget=None,funding_account=None):
         for seller in w['site_members'].get(a['location'],[]):
             person=w['actors'][seller]
             if seller in (owner,k) or person['type']!='person' or person['hours']<2 or not api.live(person):continue
-            buyer=next((j for j in w['neighbors'].get(seller,[]) if j not in (seller,owner,k) and api.live(w['actors'][j]) and w['actors'][j]['location']==a['location'] and w['actors'][j]['hours']>=2 and not w['actors'][j]['arrears'] and api.amount(w,j)>round(w['actors'][j]['finances']['annual_expenses']*25*.25)+100),None)
+            buyer=next((j for j in w['neighbors'].get(seller,[]) if j not in (seller,owner,k) and api.live(w['actors'][j]) and w['actors'][j]['location']==a['location'] and w['actors'][j]['hours']>=2 and not w['actors'][j]['arrears'] and api.amount(w,j)>money_units.expense_reserve_cents(w['actors'][j]['finances']['annual_expenses'])+100),None)
             if buyer and (seller,buyer,None) not in used:
                 pair=(seller,buyer,None);break
     if not pair:return p
@@ -57,7 +58,7 @@ def run(w,p,api,spend=None,budget=None,funding_account=None):
     serial=len(w['future_resource_history'])+1;early=bool(w.get('early_mining_version'));lead=max(2,d.horizon-1) if early else 24
     t=Target(p.now+lead,a['location'],f'ORDINARY-TRADE:{w["period"]}:{serial}')
     fee,h=(d.fee+2,2) if early else ml.quote(d,lab['tech'],lead,3)
-    reserve=a.get('due',0)+a['arrears']+round(a['finances']['annual_expenses']*20)
+    reserve=a.get('due',0)+a['arrears']+money_units.expense_reserve_cents(a['finances']['annual_expenses'],money_units.MINING_RESERVE_FRACTION)
     if (api.amount(w,funding_account)<fee*100 if funding_account else api.amount(w,owner)-fee*100<reserve) or (budget is not None and budget<fee*100) or h+2>w['actors'][k]['hours'] or (d.hours if early else h)>=lead:return p
     ranks=parent_order(p.active)
     def children(parent):
@@ -71,9 +72,10 @@ def run(w,p,api,spend=None,budget=None,funding_account=None):
     p.cash[owner]=api.amount(w,funding_account or owner)//100
     rec=p.observe(d.id,k,owner,Condition(t,1 if early else 2))
     if rec.cost:
-        if spend:assert spend(rec.cost*100,'ordinary_future')
+        if spend:
+            if not spend(rec.cost*100,'ordinary_future'):raise AssertionError('ordinary_future spend failed')
         else:
-            assert api.pay(w,owner,api.BG,rec.cost*100,'生活分岐の採掘')
+            if not api.pay(w,owner,api.BG,rec.cost*100,'生活分岐の採掘'):raise AssertionError('ordinary_future payment failed')
             lab['spent']['ordinary_future']=lab['spent'].get('ordinary_future',0)+rec.cost*100
         w['actors'][k]['hours']-=h
         w['physics_meta']['trials']+=1;w['device']['new_experiment_attempts']=w['physics_meta']['trials']

@@ -63,8 +63,8 @@ class Session:
                     cycle.review(w, data)
                     play.commit(self.root, w, p, journal)
                 # Q3: record the applied gate decision for replay.
-                gate_log.append(self.root, 'review', w['period'],
-                                {'period': data.get('period')}, data)
+                gate_log.require(self.root, 'review', w['period'],
+                                 {'period': data.get('period')}, data)
                 result = {'period': w['period'], 'gate': run.gate(w)}
             else:
                 run.status(self.root, w, full=True)

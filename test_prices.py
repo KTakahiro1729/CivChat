@@ -77,6 +77,42 @@ class PriceRecords(unittest.TestCase):
                                                  wanted=1000)
         self.assertEqual(capped, 24.0)
 
+    def test_latest_reverse_record_supersedes_older_direct(self):
+        # Finding 134: newness is compared across directions.
+        w = make_world()
+        prices.record_price(w, 'world', 'grain', 'shell', 2.0)
+        prices.record_price(w, 'world', 'shell', 'grain', 0.25)
+        self.assertEqual(prices.exchange_rate(w, 'world', 'grain', 'shell'),
+                         4.0)
+        self.assertEqual(prices.exchange_rate(w, 'world', 'shell', 'grain'),
+                         0.25)
+        prices.record_price(w, 'world', 'grain', 'shell', 3.0)
+        self.assertEqual(prices.exchange_rate(w, 'world', 'grain', 'shell'),
+                         3.0)
+        self.assertEqual(prices.unit_prices(w, 'world', 'shell'),
+                         {'grain': 3.0})
+
+    def test_tiny_positive_rate_is_not_rounded_to_zero(self):
+        # Finding 135: 1e-7 used to be stored as 0.0, and reading
+        # it in reverse divided by zero. Non-finite rates were
+        # accepted too.
+        w = make_world()
+        row = prices.record_price(w, 'world', 'grain', 'shell', 0.0000001)
+        self.assertGreater(row['rate'], 0)
+        self.assertEqual(prices.exchange_rate(w, 'world', 'grain', 'shell'),
+                         0.0000001)
+        self.assertEqual(prices.exchange_rate(w, 'world', 'shell', 'grain'),
+                         10000000.0)
+        for bad in (0, -1.0, float('nan'), float('inf'), True, 'x'):
+            with self.assertRaises(ValueError):
+                prices.record_price(w, 'world', 'grain', 'shell', bad)
+        # A legacy record already stored as 0.0 is not a usable
+        # condition and must not reach a division either.
+        w['prices']['records'].append(
+            {'scope': 'world', 'give': 'tool', 'get': 'shell',
+             'rate': 0.0, 'period': 1})
+        self.assertIsNone(prices.exchange_rate(w, 'world', 'shell', 'tool'))
+
     def test_settle_at_price_moves_both_legs(self):
         w = make_world()
         api = MoneyApi()
@@ -90,6 +126,37 @@ class PriceRecords(unittest.TestCase):
         self.assertEqual(w['actors']['02']['inventory']['grain'], 4)
         self.assertEqual(w['actors']['02']['inventory']['shell'], 88)
 
+    def test_settle_counter_object_is_the_callers_intent(self):
+        # Finding 137: with conditions against two counter-objects,
+        # the last recorded one used to win regardless of intent.
+        w = make_world()
+        api = MoneyApi()
+        w['actors']['01']['inventory'] = {'grain': 10}
+        w['actors']['02']['inventory'] = {'shell': 100, 'coin': 100}
+        prices.record_price(w, 'world', 'grain', 'shell', 3.0)
+        prices.record_price(w, 'world', 'grain', 'coin', 5.0)
+        # Unspecified and ambiguous: nothing moves.
+        self.assertIsNone(prices.settle_at_price(
+            w, api, '01', '02', 'grain', 4, 'world'))
+        self.assertEqual(w['actors']['01']['inventory'], {'grain': 10})
+        # Specified: the named condition is the one that settles.
+        got = prices.settle_at_price(w, api, '01', '02', 'grain', 4,
+                                     'world', get_object='shell')
+        self.assertEqual(got, 12)
+        self.assertEqual(w['actors']['01']['inventory']['shell'], 12)
+        self.assertNotIn('coin', w['actors']['01']['inventory'])
+
+    def test_settle_uses_latest_condition_in_either_direction(self):
+        w = make_world()
+        api = MoneyApi()
+        w['actors']['01']['inventory'] = {'grain': 10}
+        w['actors']['02']['inventory'] = {'shell': 100}
+        prices.record_price(w, 'world', 'grain', 'shell', 2.0)
+        prices.record_price(w, 'world', 'shell', 'grain', 0.25)
+        got = prices.settle_at_price(w, api, '01', '02', 'grain', 4,
+                                     'world', get_object='shell')
+        self.assertEqual(got, 16)
+
 
 class MediumTable(unittest.TestCase):
     def _world_with_designation(self):
@@ -101,7 +168,7 @@ class MediumTable(unittest.TestCase):
         stances.apply_stance(w, g, {
             'action': 'adopt', 'type': 'medium',
             'content': {'designations': [{'object': 'shell',
-                                          'functions': ['settlement']}]}},
+                                          'functions': ['settle']}]}},
             0.5)
         return w, g
 
@@ -112,6 +179,31 @@ class MediumTable(unittest.TestCase):
                          {'grain': 3.0})
         with self.assertRaises(ValueError):
             prices.unit_prices(w, 'a', 'coin')
+
+    def test_settlement_must_use_the_designated_medium(self):
+        # Finding 136: settle_at_price had no medium argument and
+        # used the last recorded condition, designated or not.
+        w, _g = self._world_with_designation()
+        api = MoneyApi()
+        w['actors']['01']['inventory'] = {'grain': 10, 'coin': 50}
+        w['actors']['02']['inventory'] = {'shell': 100, 'tool': 100}
+        prices.record_price(w, 'a', 'grain', 'shell', 3.0)
+        prices.record_price(w, 'a', 'grain', 'coin', 5.0)
+        # Neither leg is the designated medium: nothing moves,
+        # even though a grain -> coin condition is recorded last.
+        self.assertIsNone(prices.settle_at_price(
+            w, api, '01', '02', 'grain', 4, 'a', get_object='coin'))
+        self.assertEqual(w['actors']['01']['inventory']['grain'], 10)
+        # Unspecified settles in the designated medium.
+        got = prices.settle_at_price(w, api, '01', '02', 'grain', 4, 'a')
+        self.assertEqual(got, 12)
+        self.assertEqual(w['actors']['01']['inventory']['shell'], 12)
+        # Paying in the designated medium is the other leg.
+        prices.record_price(w, 'a', 'shell', 'tool', 2.0)
+        got = prices.settle_at_price(w, api, '01', '02', 'shell', 3, 'a',
+                                     get_object='tool')
+        self.assertEqual(got, 6)
+        self.assertEqual(w['actors']['01']['inventory']['tool'], 6)
 
     def test_no_designation_no_invented_table(self):
         w = make_world()

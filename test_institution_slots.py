@@ -105,6 +105,20 @@ class Relations(unittest.TestCase):
         self.assertFalse(slots.record_relation(w, 'a', 'zzz',
                                                'recognizes'))
 
+    def test_relations_returns_copies(self):
+        # U-44: mutating a returned row must not rewrite the stored
+        # relation record.
+        w = {'period': 0, 'institutions': {'a': {}, 'b': {}}}
+        slots.configure(w, True)
+        self.assertTrue(slots.record_relation(w, 'a', 'b', 'recognizes'))
+        rows = slots.relations(w)
+        rows[0]['kind'] = 'priority'
+        rows.append({'a': 'x', 'b': 'y', 'kind': 'priority',
+                     'note': '', 'period': 1})
+        stored = slots.relations(w)
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0]['kind'], 'recognizes')
+
     def test_flag_off_records_nothing(self):
         w = {'period': 0, 'institutions': {'a': {}, 'b': {}}}
         self.assertFalse(slots.record_relation(w, 'a', 'b',

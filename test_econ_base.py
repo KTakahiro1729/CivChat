@@ -94,6 +94,38 @@ class TransferTests(BaseTestCase):
         self.assertFalse(eb.transfer_inventory(w, '02', '01', oid, 2))
         self.assertEqual(w['actors']['02']['inventory'][oid], 1)
 
+    def test_transfer_object_to_missing_actor_moves_nothing(self):
+        w = self.make_world(base=True)
+        oid = e.make(w, '01', 'equipment', 'fixture', 3, 100)
+        self.assertNotIn('ZZ', w['actors'])
+        with self.assertRaises(KeyError):
+            eb.transfer_object(w, '01', 'ZZ', oid, 2)
+        # The owner's stock is untouched: the failed transfer must
+        # not consume units that never arrived anywhere.
+        self.assertEqual(w['objects'][oid]['units'], 3)
+        # Same through the generic transfer entrance (object leg).
+        with self.assertRaises(KeyError):
+            eb.transfer(w, e, '01', 'ZZ',
+                        {'type': 'object', 'object': oid, 'units': 1},
+                        '物の移転')
+        self.assertEqual(w['objects'][oid]['units'], 3)
+
+    def test_transfer_inventory_to_missing_actor_moves_nothing(self):
+        w = self.make_world(base=True)
+        oid = e.make(w, '01', 'equipment', 'fixture', 3, 100)
+        self.assertTrue(eb.transfer_object(w, '01', '02', oid, 2))
+        self.assertNotIn('ZZ', w['actors'])
+        with self.assertRaises(KeyError):
+            eb.transfer_inventory(w, '02', 'ZZ', oid, 1)
+        # Settlement in kind to a missing recipient leaves the
+        # sender's holding exactly as it was.
+        self.assertEqual(w['actors']['02']['inventory'][oid], 2)
+        # A missing sender likewise raises before the recipient's
+        # holding is touched.
+        with self.assertRaises(KeyError):
+            eb.transfer_inventory(w, 'ZZ', '01', oid, 1)
+        self.assertNotIn(oid, w['actors']['01'].get('inventory', {}))
+
     def test_time_leg_and_obligation_leg(self):
         w = self.make_world(base=True)
         w['actors']['01']['hours'] = 10
@@ -108,6 +140,38 @@ class TransferTests(BaseTestCase):
             eb.time_item(-1)
         with self.assertRaises(ValueError):
             eb.transfer(w, e, '01', '02', er.obligation_item('C1'), '請求')
+
+    def test_nonpositive_units_are_rejected_at_the_entrances(self):
+        w = self.make_world(base=True)
+        oid = e.make(w, '01', 'equipment', 'fixture', 3, 100)
+        self.assertTrue(eb.transfer_object(w, '01', '02', oid, 2))
+        for bad in (0, -1, -3, 1.5, True):
+            with self.subTest(units=bad):
+                with self.assertRaises(ValueError):
+                    eb.transfer_object(w, '01', '02', oid, bad)
+                with self.assertRaises(ValueError):
+                    eb.transfer_inventory(w, '02', '01', oid, bad)
+                with self.assertRaises(ValueError):
+                    eb.transfer(w, e, '01', '02',
+                                {'type': 'object', 'object': oid,
+                                 'units': bad}, '物量の移転')
+        # Nothing moved in either direction for any rejected count:
+        # a negative count must not run the transfer backwards.
+        self.assertEqual(w['objects'][oid]['units'], 1)
+        self.assertEqual(w['actors']['02']['inventory'][oid], 2)
+        self.assertNotIn(oid, w['actors']['01'].get('inventory', {}))
+
+    def test_nonfinite_hours_are_rejected(self):
+        w = self.make_world(base=True)
+        w['actors']['01']['hours'] = 10
+        for bad in (float('nan'), float('inf'), float('-inf')):
+            with self.subTest(hours=bad):
+                with self.assertRaises(ValueError):
+                    eb.time_item(bad)
+                with self.assertRaises(ValueError):
+                    eb.transfer(w, e, '01', '02',
+                                {'type': 'time', 'hours': bad}, '労働')
+        self.assertEqual(w['actors']['01']['hours'], 10)
 
 
 class DenominatedSettlementTests(BaseTestCase):
@@ -174,13 +238,13 @@ class DenominatedSettlementTests(BaseTestCase):
         w = self.cash_world()
         self.assertTrue(contracts.cash_loan(
             w, e, '01', '02', 300, 1, denomination='labor',
-            subject={'hours': 5, 'action': 'repair'}))
+            subject={'hours': 5}))
         row = w['contracts']['C1']
         self.assertEqual(row['denomination'], 'labor')
         obs = {r['id']: r for r in er.obligations(w)}
         self.assertEqual(obs['C1']['denomination'], 'labor')
         self.assertEqual(obs['C1']['subject'],
-                         {'type': 'time', 'hours': 5, 'action': 'repair'})
+                         {'type': 'time', 'hours': 5})
         w['actors']['02']['hours'] = 10
         w['period'] = 1
         contracts.settle(w, e)
@@ -189,14 +253,14 @@ class DenominatedSettlementTests(BaseTestCase):
         settlements = [x for x in er.exchanges(w)
                        if x['form'] == 'settlement']
         self.assertEqual(settlements[-1]['legs'], [
-            {'from': '02', 'to': '01',
+            {'from': '02', 'to': None,
              'item': {'type': 'time', 'hours': 5}}])
 
     def test_cash_loan_labor_defaulted(self):
         w = self.cash_world()
         self.assertTrue(contracts.cash_loan(
             w, e, '01', '02', 300, 1, denomination='labor',
-            subject={'hours': 5, 'action': 'repair'}))
+            subject={'hours': 5}))
         w['actors']['02']['hours'] = 3
         w['period'] = 1
         contracts.settle(w, e)
@@ -215,7 +279,7 @@ class DenominatedSettlementTests(BaseTestCase):
         with self.assertRaises(ValueError):
             contracts.cash_loan(w, e, '01', '02', 300, 1,
                                 denomination='labor',
-                                subject={'hours': 5, 'action': 'repair'})
+                                subject={'hours': 5})
 
     def test_denomination_rejected_for_loan_and_bad_shapes(self):
         w = self.make_world(records=True, base=True)
@@ -238,7 +302,13 @@ class DenominatedSettlementTests(BaseTestCase):
         with self.assertRaises(ValueError):
             contracts.issue(w, e, '01', '02', goods, 'credit_sale',
                             denomination='labor',
-                            subject={'hours': 0, 'action': 'repair'})
+                            subject={'hours': 0})
+        for bad_hours in (float('nan'), float('inf')):
+            with self.subTest(hours=bad_hours):
+                with self.assertRaises(ValueError):
+                    contracts.issue(w, e, '01', '02', goods, 'credit_sale',
+                                    denomination='labor',
+                                    subject={'hours': bad_hours})
         with self.assertRaises(ValueError):
             contracts.issue(w, e, '01', '02', goods, 'credit_sale',
                             denomination='currency',

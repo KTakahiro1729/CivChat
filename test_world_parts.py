@@ -73,6 +73,29 @@ class WorldParts(unittest.TestCase):
         self.assertEqual(storage.read(self.first), b''.join(parts))
         self.assertEqual(storage.read_ranges(self.first, {'first': (0, 1)}, info['sha256']), {'first': b'a'})
 
+    def test_write_parts_accepts_iterator(self):
+        parts = [b'{"a":', b'1}']
+        info = storage.write_parts(self.first, iter(parts))
+        self.assertTrue(info['chunks'])
+        self.assertEqual(storage.read(self.first), b''.join(parts))
+
+    def test_large_dict_with_integer_keys_roundtrips(self):
+        state = {i: 'x' * 1000 for i in range(300)}
+        joined = b''.join(world_parts.parts(state))
+        self.assertEqual(loads(joined), {str(i): v for i, v in state.items()})
+
+    def test_corrupt_blob_is_not_carried_into_new_checkpoint(self):
+        parts = [b'a' * storage.MIN, b'b']
+        storage.write_parts(self.first, parts)
+        info = storage.manifest(self.first)
+        blob = storage.blob(self.root, info['chunks'][0])
+        blob.chmod(0o644)
+        blob.write_bytes(gzip.compress(b'corrupt'))
+        # Rewriting the same content repairs the loose blob instead of
+        # reusing the corrupt one for the new checkpoint.
+        storage.write_parts(self.second, parts, previous=self.first)
+        self.assertEqual(storage.read(self.second), b''.join(parts))
+
     def test_reuse_plain_manifest(self):
         parts = [b'a' * storage.MIN, b'b']
         old = storage.write(self.first, b''.join(parts))

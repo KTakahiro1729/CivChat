@@ -2,7 +2,14 @@
 import sys,json
 from collections import Counter
 from pathlib import Path
-path=Path(sys.argv[1]);w=json.loads(path.read_text());year=int(sys.argv[2]) if len(sys.argv)>2 else w['year']
+path=Path(sys.argv[1])
+if path.is_dir():path=path/'world.json'
+# Current checkpoints store world.json through chunk_storage (only a
+# world.json.chunks reference file exists on disk), so read through
+# checkpoint_storage, which handles the raw, gzipped and chunked forms
+# alike; a plain read_text() cannot read the current format (E-02).
+import checkpoint_storage
+w=json.loads(checkpoint_storage.read_bytes(path));year=int(sys.argv[2]) if len(sys.argv)>2 else w['year']
 es=[x for x in w['events'] if (x['period']-1)//4+1==year]
 groups={}
 if w.get('event_archive'):

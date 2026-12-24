@@ -78,6 +78,33 @@ class RefShapeTests(unittest.TestCase):
                                    'type': 'evidence',
                                    'lineage': 'epistemic', 'extra': 1})
 
+    def test_validate_ref_shape_target(self):
+        base = {'type': 'evidence', 'lineage': 'epistemic'}
+        with self.assertRaises(ValueError):
+            hb.validate_ref_shape({'target_kind': 'event', **base})
+        with self.assertRaises(ValueError):
+            hb.validate_ref_shape({'target_kind': 'event', 'target': '3',
+                                   **base})
+        with self.assertRaises(ValueError):
+            hb.validate_ref_shape({'target_kind': 'event', 'target': True,
+                                   **base})
+        with self.assertRaises(ValueError):
+            hb.validate_ref_shape({'target_kind': 'motion', 'target': None,
+                                   'type': 'precedent',
+                                   'lineage': 'normative'})
+        with self.assertRaises(ValueError):
+            hb.validate_ref_shape({'target_kind': 'history', 'target': 42,
+                                   **base})
+        with self.assertRaises(ValueError):
+            hb.validate_ref_shape({'target_kind': 'obligation',
+                                   'target': 7, **base})
+        with self.assertRaises(ValueError):
+            hb.validate_ref_shape({'target_kind': 'hypothesis',
+                                   'target': None, 'type': 'belief',
+                                   'lineage': 'epistemic'})
+        hb.validate_ref_shape({'target_kind': 'hypothesis', 'target': 12,
+                               'type': 'belief', 'lineage': 'epistemic'})
+
 
 class MotionIdTests(unittest.TestCase):
     def test_ids_and_find(self):
@@ -120,6 +147,64 @@ class SoundnessTests(unittest.TestCase):
         self.assertTrue(hb.check_refs(w, [hb.history_ref('nope', 1)], 5))
         self.assertTrue(hb.check_refs(
             w, [hb.make_ref('hypothesis', 'hyp:zzz', 'belief')], 5))
+
+    def test_malformed_refs_report_instead_of_raising(self):
+        w = world()
+        bad_refs = [
+            {'target_kind': 'motion', 'target': None,
+             'type': 'precedent', 'lineage': 'normative'},
+            {'target_kind': 'history', 'target': 42,
+             'type': 'evidence', 'lineage': 'epistemic'},
+            {'target_kind': 'event',
+             'type': 'evidence', 'lineage': 'epistemic'},
+            {'target_kind': 'obligation', 'target': 7,
+             'type': 'evidence', 'lineage': 'epistemic'},
+        ]
+        for ref in bad_refs:
+            errors = hb.check_refs(w, [ref], 5)
+            self.assertTrue(errors)
+            self.assertIn('malformed ref', errors[0])
+        self.assertIsNone(hb.find_motion(w, None))
+        self.assertIsNone(hb.find_motion(w, 42))
+
+    def test_rotated_out_event_ref_is_unverifiable_not_sound(self):
+        w = world()
+        # Event 5 is within event_seq (10) but no longer in memory.
+        ref = hb.event_ref(5, 'evidence')
+        self.assertEqual(hb.check_refs(w, [ref], 5), [])
+        self.assertTrue(hb.ref_unverifiable(w, ref))
+        self.assertEqual(hb.unverifiable_refs(w, [ref]),
+                         hb.ref_unverifiable(w, ref))
+        # An in-memory event is fully verifiable; a dangling one is an
+        # error, not an unverifiable.
+        self.assertEqual(hb.ref_unverifiable(w, hb.event_ref(3, 'evidence')),
+                         [])
+        self.assertEqual(hb.ref_unverifiable(w, hb.event_ref(11, 'evidence')),
+                         [])
+
+    def test_contract_ref_time_bound_from_due(self):
+        w = world()
+        w['contracts'] = {'C1': {'id': 'C1', 'due': 100},
+                          'C2': {'id': 'C2', 'due': 40},
+                          'C3': {'id': 'C3', 'status': 'open'}}
+        # Refs are dated in event dating, and the establishing event
+        # is dated due - term with term <= 40, so due=100 means the
+        # contract was established at period 60..99: it cannot have
+        # existed yet at period 5, nor at period 59 (review3 G1 #55;
+        # the old bound used the row-creation dating and was one
+        # period too lax).
+        self.assertTrue(hb.check_refs(
+            w, [hb.obligation_ref('C1', 'evidence')], 5))
+        self.assertTrue(hb.check_refs(
+            w, [hb.obligation_ref('C1', 'evidence')], 59))
+        self.assertEqual(hb.check_refs(
+            w, [hb.obligation_ref('C1', 'evidence')], 60), [])
+        # due=40 may already have existed at period 5 (term up to 40).
+        self.assertEqual(hb.check_refs(
+            w, [hb.obligation_ref('C2', 'evidence')], 5), [])
+        # No due recorded: nothing can be proven, accepted as before.
+        self.assertEqual(hb.check_refs(
+            w, [hb.obligation_ref('C3', 'evidence')], 5), [])
 
 
 if __name__ == '__main__':

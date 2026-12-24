@@ -96,13 +96,101 @@ class Q6Conditions(unittest.TestCase):
         for k in shares:
             self.assertNotIn(k, law_id.PUBLIC)
 
+    def test_configure_adds_conditions_without_dropping_earlier_ones(self):
+        # Finding 16: adding a condition must not erase a condition
+        # stored by an earlier configure() call.
+        w = {}
+        law_id.configure(w, noprof=True)
+        w['law_id']['excluded_actors'] = 3
+        law_id.configure(w, notrade=True)
+        self.assertEqual(w['law_id'], {'noprof': True, 'notrade': True,
+                                       'excluded_actors': 3})
+        self.assertEqual(law_id.excluded_industry(w), 'food')
+        self.assertTrue(law_id.notrade(w))
+
+    def test_configure_rejects_bothstop_and_internal_together(self):
+        # Finding 88: the two conditions prescribe different handling
+        # of the same payment, so naming both is refused, in one call
+        # and across calls.
+        w = {}
+        with self.assertRaises(ValueError):
+            law_id.configure(w, bothstop=True, internal=True)
+        self.assertNotIn('law_id', w)
+        law_id.configure(w, bothstop=True)
+        with self.assertRaises(ValueError):
+            law_id.configure(w, internal=True)
+        self.assertEqual(w['law_id'], {'bothstop': True})
+
+    @staticmethod
+    def _shares_world(actors, prev):
+        return {'actors': actors, 'q6_prod_prev': prev}
+
+    @staticmethod
+    def _actor(industry, receipts):
+        return {'market': 'R', 'industry': industry, 'alive': True,
+                'finances': {'annual_receipts': receipts}}
+
+    def test_recorded_zero_output_keeps_zero_weight(self):
+        # Finding 8: a recorded previous output of 0 is not replaced
+        # by the planned output; only a missing record is.
+        actors = {'P': self._actor('mining', 0),
+                  'A': self._actor('food', 100),
+                  'B': self._actor('food', 0)}
+        w = self._shares_world(actors, {'A': 0, 'B': 100})
+        shares, bg = law_id.internal_shares(w, 'P', 10000)
+        # The food amount (35% of 10000) goes entirely to B.
+        self.assertEqual(shares, {'B': 3500})
+        self.assertEqual(sum(shares.values()) + bg, 10000)
+        # With no record for A, its planned output (100 x 25) is the
+        # weight instead, and A takes the larger share of the food
+        # amount: 3500 * 2500/2600 = 3365 (plus the remainder cent).
+        w = self._shares_world(actors, {'B': 100})
+        shares, bg = law_id.internal_shares(w, 'P', 10000)
+        self.assertEqual(shares, {'A': 3365, 'B': 135})
+        self.assertEqual(sum(shares.values()) + bg, 10000)
+
+    def test_all_zero_weights_fall_back_to_background(self):
+        # Finding 9: producers exist but every weight is 0, so the
+        # industry amount goes to the background sector and the
+        # parts still sum to the total.
+        actors = {'P': self._actor('mining', 0),
+                  'A': self._actor('food', 0),
+                  'B': self._actor('food', 0)}
+        w = self._shares_world(actors, {'A': 0, 'B': 0})
+        shares, bg = law_id.internal_shares(w, 'P', 10000)
+        self.assertEqual(shares, {})
+        self.assertEqual(bg, 10000)
+
+    def test_sole_producer_payer_keeps_own_share(self):
+        # Finding 199: the payer is the region's only food producer,
+        # so the food amount is the payer's own share and does not
+        # go to the background sector.
+        actors = {'P': self._actor('food', 100)}
+        w = self._shares_world(actors, {'P': 500})
+        shares, bg = law_id.internal_shares(w, 'P', 10000)
+        self.assertEqual(shares, {'P': 3500})
+        self.assertEqual(bg, 6500)
+        self.assertEqual(sum(shares.values()) + bg, 10000)
+
     def test_noprof_excludes_food_and_gates_entry(self):
         w = e.init(42, 44, 'full')
         before = sum(w['money'].values())
         law_id.configure(w, noprof=True)
+        events_before = w['event_seq']
         removed = law_id.apply_exclusion(w, e)
         self.assertTrue(removed)
         self.assertEqual(sum(w['money'].values()), before)
+        # The exclusion is an initial condition applied before the
+        # event journal segment starts: it must not log events, but
+        # the background inflow is recorded for the money audit
+        # (review110 B-16).
+        self.assertEqual(w['event_seq'], events_before)
+        flows = w.get('background_flows', {})
+        self.assertTrue(any(
+            tag.get('in', 0) > 0
+            for row in flows.values()
+            for reason, tag in row['by_reason'].items()
+            if reason == '産業除外に伴う背景世帯移管'))
         for a in w['actors'].values():
             self.assertNotEqual(law_id.industry_of(a), 'food')
         run_periods(w, 4)

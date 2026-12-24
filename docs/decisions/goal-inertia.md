@@ -11,7 +11,7 @@ Decision:
   - Events: failures break it through `commit`. Bereavement (PR #14) scales it down by the current mourning level, so a fresh loss lets goals drift.
   - Emotions: unchanged; they still add `goal_bias`, which can outweigh the bonus (max .18 vs max .2*1.5*1.36).
   - Norms/emergence: a `work`-activity family norm moves stickiness by up to +-36%, same pattern as marriage (`norm_bias`). No new emergence op (YAGNI); if wanted later, add a per-region `w['goal_inertia'][region]` base like `w['marriage']`.
-- Behaviour change: goals persist longer; action mix and `life_choice` events shift. `CIVCHAT_GOAL_INERTIA_LEGACY=1` restores the old redraw (no bonus, no new state).
+- Behaviour change: goals persist longer; action mix and `life_choice` events shift. There is no environment-variable switch (`CIVCHAT_GOAL_INERTIA_LEGACY` is not read by any code; removed from this guidance, A-06).
 - Not done: goal-specific stickiness, aging effects, goal-driven target choice (travel destination, proposal F).
 
 Measured (tools/goal_inertia_exp/ab.py, seeds 40001-3, year0 save, 5 years): goal change rate legacy .69-.75 -> default .47-.51 per year; population 890-900 in both; median cash year 5 legacy 222/234/235 vs default 227/238/234.

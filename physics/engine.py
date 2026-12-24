@@ -381,7 +381,7 @@ class Engine:
         return {i: self._branches[i].weight/total for i in sorted(self._active)}
 
     def _class(self, c):
-        if c.target not in self._targets or not 1 <= c.chars <= 40:
+        if c.target not in self._targets or type(c.chars) is not int or c.chars < 1:
             raise ModelError("unmodeled/invalid condition")
         groups = {}
         for i, w in self.weights.items():
@@ -678,11 +678,33 @@ class Engine:
             with (path/"physics.jsonl").open("w", encoding="utf-8") as out:
                 for row in self.events:
                     out.write(canon(row)+"\n")
+        # Record a checksum for each physics file, so a checkpoint's
+        # physics/ directory is protected the way the world.json chunk
+        # manifest protects the world (E-04). Written last, over the
+        # finished files; load() verifies it when present.
+        sums={name: sha256((path/name).read_bytes()).hexdigest()
+              for name in ("physics_state.json", "physics.jsonl")}
+        (path/"physics_checksums.json").write_text(
+            json.dumps(sums, sort_keys=True)+"\n", encoding="utf-8")
 
     @classmethod
     def load(cls, directory):
         """Resume trusted local checkpoint produced by export; no draws are consumed."""
         p = Path(directory)
+        sums_path = p/"physics_checksums.json"
+        if sums_path.is_file():
+            # Checkpoints written before checksums existed carry no file
+            # and load as before; a present file must match exactly.
+            try:
+                sums = json.loads(sums_path.read_text(encoding="utf-8"))
+            except Exception:
+                raise ModelError("physics checksum file unreadable") from None
+            if not isinstance(sums, dict) or not sums:
+                raise ModelError("physics checksum file invalid")
+            for name, expected in sums.items():
+                target = p/name
+                if not target.is_file() or sha256(target.read_bytes()).hexdigest() != expected:
+                    raise ModelError(f"physics checksum mismatch: {name}")
         data = json.loads((p/"physics_state.json").read_text(encoding="utf-8"))
         if data["version"] != cls.VERSION:
             raise ModelError("checkpoint version mismatch")

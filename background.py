@@ -10,12 +10,26 @@ and is otherwise unchanged.
 Supply principle (Q7 experiment, preregistration 2026-12-20): the
 single value argument --supply-principle selects how the seasonal
 envelope's individual work shares are weighted. The envelope total
-(law 1), the purchase skeleton (pay up to share / remaining /
-quoted, shortfalls stay as wage claims) and the season-end
-settlement are common to every principle; only the weighting basis
-changes. A world without 'supply_principle' behaves exactly as
-before this experiment (principle 'activity', no extra state keys).
+(law 1) and the purchase skeleton (pay up to share / remaining /
+quoted, shortfalls stay as wage claims) are common to every
+principle. The season-end settlement differs in one recorded way
+(review package 3 #23): in a world that records a principle other
+than 'activity', settle() distributes the remaining envelope by
+the principle's own weights (capped at each actor's claim), so the
+settlement does not silently cancel the distribution difference
+the principle created mid-season. 'activity' is the legacy basis
+itself, so its settlement stays claim-proportional -- that is what
+keeps an explicit-'activity' world identical to a legacy world,
+the equivalence this module guarantees. In a world without
+'supply_principle' the settlement also stays exactly as before
+(proportional to claims). Settlement is
+currency-only in every world (background_terms design: wage claims
+carried to settle() stay currency-only); the settlement event
+records that split explicitly (review package 3 #24). A world
+without 'supply_principle' behaves exactly as before this
+experiment (principle 'activity', no extra state keys).
 """
+import money_units
 import hashlib
 
 PRINCIPLES = ('activity', 'need', 'unconditional', 'random',
@@ -44,7 +58,7 @@ def configure_principle(w,value):
     return value
 
 def _activity_weights(w,eligible):
-    return {k:round(w['actors'][k]['finances']['annual_receipts']*25) for k in eligible}
+    return {k:round(money_units.quarterly_cents(w['actors'][k]['finances']['annual_receipts'])) for k in eligible}
 
 def _weights(w,eligible):
     """Weight basis for the individual work shares, per principle.
@@ -150,16 +164,62 @@ def purchase(w,api,k,quoted,reason,unit=1):
     return paid
 
 
+def _capped_distribute(total,weights,caps):
+    """Distribute total proportionally to weights, never paying any
+    actor more than caps[k]; amounts freed by a cap are redistributed
+    among the actors still below their cap."""
+    from real_economy import distribute
+    out={k:0 for k in weights}
+    remaining=total
+    while remaining>0:
+        active={k:v for k,v in weights.items() if v>0 and out[k]<caps.get(k,0)}
+        if not active:break
+        alloc=distribute(remaining,active)
+        capped=[k for k in active if out[k]+alloc[k]>=caps[k]]
+        if not capped:
+            for k,v in alloc.items():out[k]+=v
+            break
+        for k in capped:
+            add=caps[k]-out[k];out[k]+=add;remaining-=add
+    return out
+
 def settle(w,api):
     if strength(w)<=0:return
     if principle(w)=='none':return
     from real_economy import distribute
+    tracked='supply_principle' in w
     for region,row in w.get('background_purchase_budget',{}).get('regions',{}).items():
         claims=row.get('wage_claims',{});total=sum(claims.values())
         if not total:continue
-        allocations=distribute(min(total,row['remaining']),claims)
+        budget=min(total,row['remaining'])
+        if tracked and principle(w)!='activity':
+            # Principle worlds: settle on the principle's own weight
+            # basis (the same basis prepare() used for the work
+            # shares), capped at each claim, instead of proportionally
+            # to claims -- claim-proportional settlement hands back
+            # exactly what the share caps withheld and erases the
+            # principle's distribution difference from final receipts
+            # (review package 3 #23). A weight basis with no mass
+            # among the claimants falls back to claim proportions.
+            weights=_weights(w,list(claims))
+            if sum(weights.values())>0:
+                allocations=_capped_distribute(budget,weights,claims)
+            else:
+                allocations=distribute(budget,claims)
+        else:
+            allocations=distribute(budget,claims)
         for k,n in allocations.items():
             if n and api.pay(w,api.BG,k,n,'季末未使用需要の精算'):
                 row['remaining']-=n;row['unfunded']-=n;w['markets'][region]['earnings']+=n
+                claim_before=claims[k]
                 claims[k]-=n
-                api.log(w,'background_wage_settled',actor=k,cents=n)
+                if tracked:
+                    # Breakdown record (review package 3 #23/#24):
+                    # which principle distributed this settlement,
+                    # against which claim, and in which denomination
+                    # (settlement is currency-only by design).
+                    api.log(w,'background_wage_settled',actor=k,cents=n,
+                        principle=principle(w),claim=claim_before,
+                        currency_cents=n,in_kind_cents=0)
+                else:
+                    api.log(w,'background_wage_settled',actor=k,cents=n)

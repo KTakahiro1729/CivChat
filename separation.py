@@ -12,11 +12,17 @@ the window is active while START <= period < END, where the current
 journal period is w['period'] + 1.
 
 While active, detailed-actor contact between the two sites is
-suppressed at the two decision points in engine.py: the travel
-destination decision (the chosen travel simply does not happen; the
-actor is not re-routed to another destination) and the inter-site
-postal exchange (the exchange does not take place). The opening and
-closing of the window are recorded in the journal as
+suppressed at three decision points: the travel destination
+decision in engine.py (the chosen travel simply does not happen;
+the actor is not re-routed to another destination), the inter-site
+postal exchange in engine.py (the exchange does not take place),
+and migration in community.py (a permanent move between the two
+sites does not happen; other contacts outside the pair are still
+considered). Migration was added after a review pointed out that
+people could still move permanently between the sites while travel
+and post were suppressed, which weakened the separation the
+experiment is meant to create. The opening and closing of
+the window are recorded in the journal as
 'separation_window' events (phase 'open' / 'close'), so the
 intervention leaves a trace in the world's own record (design memo
 section 8, remedy 2). Individual suppressed attempts are not recorded:

@@ -10,6 +10,7 @@ add research_credit to the account balance or to any other cash figure:
 that double-counts the same money. 'legacy_credit' is only a preserved
 copy of the pre-account value, not spendable funds either.
 """
+import money_units
 ACCOUNT='research:09'
 
 def begin(w,api,lab):
@@ -33,12 +34,12 @@ def begin(w,api,lab):
         # A known researcher/owner relationship is required; no arbitrary global sponsors.
         if not is_owner and (known<.5 or b['preferences'].get('research',0)<.45):continue
         due=b.get('due',0)+b.get('arrears',0)
-        cushion=round(b['finances']['annual_expenses']*25*.25)
+        cushion=money_units.expense_reserve_cents(b['finances']['annual_expenses'])
         available=max(0,api.amount(w,k)-due-cushion)
         willingness=b['preferences'].get('research',0)
         if not is_owner and api.rng(w,f'research-sponsor:{period}:{k}').random()>willingness*known*confidence:continue
         rate=.15 if is_owner else .05*willingness*confidence
-        n=min(available,round(b['finances']['annual_receipts']*25*rate))
+        n=min(available,round(money_units.quarterly_cents(b['finances']['annual_receipts'])*rate))
         if n and api.pay(w,k,ACCOUNT,n,'研究資金拠出'):
             history.append(dict(period=period,actor=k,cents=n));api.log(w,'research_funding',actor=k,peer=owner,cents=n)
     lab['research_credit']=api.amount(w,ACCOUNT)

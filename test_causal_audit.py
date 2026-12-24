@@ -26,7 +26,7 @@ def world():
                   'history': [{'period': 4, 'contributors': 2}],
                   'motions': [
                       {'field': 'dues', 'value': 5, 'actor': '01',
-                       'origin': 'ordinary', 'period': 3,
+                       'origin': 'ordinary', 'period': 4,
                        'status': 'passed', 'yes': 3, 'no': 1},
                       {'field': 'dues', 'value': 2, 'actor': '02',
                        'origin': 'ordinary:low_participation', 'period': 4,
@@ -79,6 +79,19 @@ class RecordLayerTests(unittest.TestCase):
         layer = causal_audit.audit_record_layer(world())
         self.assertEqual(layer['ref_error_total'], 1)
         self.assertIn('motion ref target does not exist', layer['ref_errors'])
+
+    def test_motion_refs_judged_at_motion_period_not_current_period(self):
+        # Review 92: motion a:M1 was made at period 4 and references
+        # an event dated period 10. At the world's current period
+        # (30) that is no longer a future ref, but it was one when
+        # the motion was made, so the audit must report it.
+        w = world()
+        w['period'] = 30
+        w['events'] = [{'id': 3, 'period': 10, 'kind': 'x'}]
+        w['motion_refs']['a:M1'] = [hb.event_ref(3, 'evidence')]
+        layer = causal_audit.audit_record_layer(w)
+        self.assertIn('event ref points to a later period',
+                      layer['ref_errors'])
 
     def test_inactive_layer_is_reported_not_scored(self):
         w = world()

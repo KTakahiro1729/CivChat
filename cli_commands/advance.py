@@ -21,6 +21,7 @@ def run(args):
     isolated=flag_declarations.isolated_names(args)
     if isolated and not args.experimental:
         raise ValueError('isolated experimental features require --experimental: '+' '.join(isolated)+' (opt-in inventory 2026-12-16; behaviour with --experimental is unchanged)')
+    for _opt,_dep in flag_declarations.dependency_violations(args):raise ValueError(f'{_opt} requires {_dep}')
     if args.material_scenario and not args.material_economy:raise ValueError('--material-scenario requires --material-economy')
     if args.precedent and not args.history_records:raise ValueError('--precedent requires --history-records (precedent is read from the recorded institution archives)')
     if args.learning_teaching and not args.learning:raise ValueError('--learning-teaching requires --learning (teaching transmits the learning foundation hypotheses)')
@@ -31,7 +32,6 @@ def run(args):
     if args.history_archive_capacity is not None and args.history_archive_capacity<0:raise ValueError('--history-archive-capacity must be >= 0')
     if args.history_reactivation_scale is not None and args.history_reactivation_scale<=0:raise ValueError('--history-reactivation-scale must be > 0')
     if args.history_reactivation_flat_rate is not None and not 0<=args.history_reactivation_flat_rate<=1:raise ValueError('--history-reactivation-flat-rate must be within [0, 1]')
-    if args.background_terms and not args.econ_base:raise ValueError('--background-terms requires --econ-base (background settlements go through the generalized substrate)')
     if args.world_records and not (args.history_records and args.econ_records):raise ValueError('--world-records requires --history-records and --econ-records (world dictionaries live in the recorded archives and compress the recorded obligations)')
     if args.media and not args.stances:raise ValueError('--media requires --stances (media are designated through the ADOPT_STANCE instrument)')
     if args.stance_proposals and not args.stances:raise ValueError('--stance-proposals requires --stances (adoption proposals use the ADOPT_STANCE instrument)')
@@ -50,7 +50,7 @@ def run(args):
     if root==run.save_dir('year0') and not args.out:
         raise ValueError('initial checkpoint is read-only; use --out')
     if (args.structural_evolution or args.interaction_metrics or args.relational_emergence) and not args.out:raise ValueError('structural evolution/metrics require independent --out')
-    if (args.prepare_only or args.annual_review is not None or args.sf_off or args.learning or args.learning_teaching or args.learning_teach_trust_coef is not None or args.history_records or args.econ_records or args.econ_base or args.precedent or args.governance_boundary or args.background_terms or args.history_loss or args.history_archive_capacity is not None or args.history_reactivation_scale is not None or args.history_reactivation_flat_rate is not None or args.norm_claims or args.world_records or args.stances or args.lifecourse or args.media or args.institution_slots or args.separation_window is not None or args.affect_contagion is not None or args.stable_event_identity or args.universal_travel or args.artifact_dependencies or args.political_history or args.diplomatic_negotiation or args.demographic_cohorts or args.material_economy or args.cohort_migration or args.conditional_history or args.causal_opportunities or args.opaque_dynamics or args.observe_count is not None or args.observe_log is not None or args.ordinary_credit_term is not None or args.background_strength is not None or args.q6_bothstop or args.q6_internal or args.q6_noprof or args.q6_notrade or args.supply_principle is not None) and not args.out:
+    if (args.prepare_only or args.annual_review is not None or args.sf_off or args.learning or args.learning_teaching or args.learning_teach_trust_coef is not None or args.history_records or args.econ_records or args.axiom_records or args.precedent or args.governance_boundary or args.background_terms or args.history_loss or args.history_archive_capacity is not None or args.history_reactivation_scale is not None or args.history_reactivation_flat_rate is not None or args.norm_claims or args.world_records or args.stances or args.lifecourse or args.media or args.institution_slots or args.separation_window is not None or args.affect_contagion is not None or args.stable_event_identity or args.universal_travel or args.artifact_dependencies or args.political_history or args.diplomatic_negotiation or args.demographic_cohorts or args.material_economy or args.cohort_migration or args.conditional_history or args.causal_opportunities or args.opaque_dynamics or args.observe_count is not None or args.observe_log is not None or args.ordinary_credit_term is not None or args.background_strength is not None or args.q6_bothstop or args.q6_internal or args.q6_noprof or args.q6_notrade or args.supply_principle is not None or args.emotion_evolution or args.emotion_copy_error is not None or args.emotion_transmission is not None or args.emotion_hybrid is not None or args.emotion_competition is not None or args.emotion_shuffle or args.emotion_m1_readout or args.emotion_m2_readout or args.emotion_category_competition or args.dissonance or args.constraint_tools or args.stance_proposals or args.prices or args.institution_links or args.procedure_versions or args.procedure_archive_capacity is not None or args.execution_gas or args.execution_gas_influence is not None or args.cognitive_interface or args.rule_experience or args.rule_outcome_feedback) and not args.out:
         raise ValueError('preparation and experiment settings require independent --out')
     if args.mortality_law is not None:
         import world_laws
@@ -72,6 +72,13 @@ def run(args):
     llm=run.llm_config(args)
     spec_hash_value=run.experiment_spec_config(args)
     if args.out:
+        # Initial-condition (year-zero-only) flags are validated
+        # against the source world before the branch is created,
+        # so a failed check leaves no branch behind (review 75).
+        _src_w,_src_p=run.load(root)
+        if flag_declarations.year_zero_names(args) and _src_w['period']!=0:
+            _yz=flag_declarations.year_zero_options()
+            raise ValueError(', '.join(_yz[:-1])+' and '+_yz[-1]+' require year zero')
         dest=run.absolute(args.out);run.fork(root,dest);root=dest
     w,p=run.load(root)
     if flag_declarations.year_zero_names(args) and w['period']!=0:
@@ -162,7 +169,22 @@ def run(args):
         functional_culture.configure(w)
         with event_journal.Capture(root,w,engine) as journal:play.commit(root,w,p,journal)
 
-    if args.annual_review is not None or args.sf_off or args.learning or args.learning_teaching or args.learning_teach_trust_coef is not None or args.history_records or args.econ_records or args.econ_base or args.precedent or args.governance_boundary or args.background_terms or args.history_loss or args.history_archive_capacity is not None or args.history_reactivation_scale is not None or args.history_reactivation_flat_rate is not None or args.norm_claims or args.world_records or args.stances or args.lifecourse or args.media or args.institution_slots or args.separation_window is not None or args.affect_contagion is not None or args.stable_event_identity or args.universal_travel or args.artifact_dependencies or args.political_history or args.diplomatic_negotiation or args.demographic_cohorts or args.material_economy or args.cohort_migration or args.conditional_history or args.causal_opportunities or args.opaque_dynamics or args.observe_count is not None or args.observe_log is not None or args.ordinary_credit_term is not None or args.background_strength is not None or args.q6_bothstop or args.q6_internal or args.q6_noprof or args.q6_notrade or args.supply_principle is not None:
+    # N3 generalized econ substrate graduated (plan A, 2026-12-20):
+    # --econ-base is removed; every new year-zero branch carries the
+    # substrate unconditionally (background settlements go through it).
+    # Existing branches are never upgraded in place. The trigger
+    # is the world's period, not the directory it came from
+    # (review 74): a period-0 world copied out of the standard
+    # year0 directory and branched via --run/--out also carries
+    # the substrate.
+    if w['period']==0 and (source_year0 or args.out or args.run):
+        import econ_base
+        if not econ_base.enabled(w):
+            import event_journal,engine,play
+            econ_base.configure(w,True)
+            with event_journal.Capture(root,w,engine) as journal:play.commit(root,w,p,journal)
+
+    if args.annual_review is not None or args.sf_off or args.learning or args.learning_teaching or args.learning_teach_trust_coef is not None or args.history_records or args.econ_records or args.axiom_records or args.precedent or args.governance_boundary or args.background_terms or args.history_loss or args.history_archive_capacity is not None or args.history_reactivation_scale is not None or args.history_reactivation_flat_rate is not None or args.norm_claims or args.world_records or args.stances or args.lifecourse or args.media or args.institution_slots or args.separation_window is not None or args.affect_contagion is not None or args.stable_event_identity or args.universal_travel or args.artifact_dependencies or args.political_history or args.diplomatic_negotiation or args.demographic_cohorts or args.material_economy or args.cohort_migration or args.conditional_history or args.causal_opportunities or args.opaque_dynamics or args.observe_count is not None or args.observe_log is not None or args.ordinary_credit_term is not None or args.background_strength is not None or args.q6_bothstop or args.q6_internal or args.q6_noprof or args.q6_notrade or args.supply_principle is not None or args.emotion_evolution or args.emotion_copy_error is not None or args.emotion_transmission is not None or args.emotion_hybrid is not None or args.emotion_competition is not None or args.emotion_shuffle or args.emotion_m1_readout or args.emotion_m2_readout or args.emotion_category_competition or args.dissonance or args.constraint_tools or args.stance_proposals or args.prices or args.institution_links or args.procedure_versions or args.procedure_archive_capacity is not None or args.execution_gas or args.execution_gas_influence is not None or args.cognitive_interface or args.rule_experience or args.rule_outcome_feedback:
         import development_cycle as cycle,event_journal,engine,play
         if run.gate(w) not in (None,'annual_review'):
             raise ValueError('resolve existing creation and implementation gates before experiment settings')
@@ -238,9 +260,9 @@ def run(args):
         if args.econ_records:
             import econ_records
             econ_records.configure(w,True);changed=True
-        if args.econ_base:
-            import econ_base
-            econ_base.configure(w,True);changed=True
+        if args.axiom_records:
+            import axiom_records
+            axiom_records.configure(w,True,started=False);changed=True
         if args.precedent:
             import precedent
             precedent.configure(w,True);changed=True
@@ -268,7 +290,8 @@ def run(args):
             if args.emotion_copy_error is not None:params['copy_error_rate']=args.emotion_copy_error
             if args.emotion_transmission is not None:params['transmission_rate']=args.emotion_transmission
             if args.emotion_hybrid is not None:params['hybrid_rate']=args.emotion_hybrid
-            emotion_evolution.configure(w,True,transmission_shuffle=args.emotion_shuffle,m1_readout=args.emotion_m1_readout,m2_readout=args.emotion_m2_readout,**params);changed=True
+            if args.emotion_competition is not None:params['competition_rate']=args.emotion_competition
+            emotion_evolution.configure(w,True,transmission_shuffle=args.emotion_shuffle,m1_readout=args.emotion_m1_readout,m2_readout=args.emotion_m2_readout,category_competition=args.emotion_category_competition,**params);changed=True
         if args.media:
             import media
             media.configure(w,True);changed=True
@@ -284,6 +307,9 @@ def run(args):
         if args.prices:
             import prices
             prices.configure(w,True);changed=True
+        if args.institution_slots:
+            import institution_slots
+            institution_slots.configure(w,True);changed=True
         if args.institution_links:
             import institution_links
             institution_links.configure(w,True);changed=True
@@ -300,9 +326,9 @@ def run(args):
         if args.rule_experience:
             import rule_experience
             rule_experience.configure(w,True);changed=True
-        if args.institution_slots:
-            import institution_slots
-            institution_slots.configure(w,True);changed=True
+        if args.rule_outcome_feedback:
+            import rule_experience
+            rule_experience.configure_feedback(w,True);changed=True
         if args.separation_window is not None:
             import separation
             separation.configure(w,*args.separation_window);changed=True

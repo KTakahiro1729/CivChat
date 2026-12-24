@@ -120,6 +120,114 @@ class ExperimentReliability(unittest.TestCase):
             (dest/'events.sqlite-journal').touch()
             with self.assertRaisesRegex(ValueError,'not idle'):manifest.verify(dest)
 
+    def test_seal_covers_gate_log_and_residual_sidecar(self):
+        # #19/#24: both run-root sidecars carry non-recomputable inputs
+        # and are part of the seal; #20/#21: the record states the
+        # code-revision basis and the journal coverage actually checked.
+        import gate_log, residuals
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)/'source';self.initial(root)
+            gate_log.append(root,'review',1,{'period':1},{'period':1})
+            (root/residuals.FAILED_BATCH_FILE).write_text('{"x":1}\n')
+            data=manifest.seal(root,code_revision='test')
+            self.assertIn(gate_log.NAME,data['files'])
+            self.assertIn(residuals.FAILED_BATCH_FILE,data['files'])
+            self.assertIn('not verified',data['code_revision_basis'])
+            self.assertEqual(data['journal']['status'],'verified')
+            self.assertTrue(data['journal']['sequence_checked'])
+            self.assertEqual(manifest.verify(root),data)
+            with (root/gate_log.NAME).open('a') as f:f.write('{}\n')
+            with self.assertRaisesRegex(ValueError,'manifest mismatch'):manifest.verify(root)
+
+    def test_seal_refuses_a_run_whose_journal_is_missing(self):
+        # #110: a checkpoint that records events cannot be sealed as
+        # "no journal ever existed" when events.sqlite is gone.
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)/'source';w,p=self.initial(root)
+            self.assertGreater(w['event_seq'],0)
+            (root/'events.sqlite').unlink()
+            with self.assertRaisesRegex(ValueError,'lost'):
+                manifest.seal(root,code_revision='test')
+
+    def test_derived_code_revision_is_checked_on_verify(self):
+        # #109: with no caller-declared revision, seal derives the
+        # working tree's revision and verify refuses a different one.
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)/'source';self.initial(root)
+            with patch.object(manifest,'current_code_revision',
+                              return_value='a'*40):
+                data=manifest.seal(root)
+            self.assertEqual(data['code_revision'],'a'*40)
+            self.assertTrue(data['code_revision_basis'].startswith('derived'))
+            with patch.object(manifest,'current_code_revision',
+                              return_value='a'*40):
+                self.assertEqual(manifest.verify(root),data)
+            with patch.object(manifest,'current_code_revision',
+                              return_value='b'*40):
+                with self.assertRaisesRegex(ValueError,'code revision mismatch'):
+                    manifest.verify(root)
+
+    def test_residual_sidecar_tampering_breaks_the_seal(self):
+        # #112: the seal's coverage of the residual sidecar is checked
+        # by tampering with (and removing) the sidecar itself, not
+        # only by listing it among the sealed files.
+        import residuals
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)/'source';self.initial(root)
+            entry=residuals.new_entry({'period':0,'seed':42},site='creation_gate',
+                kind='validation_failed',ref={},reason='invalid answer row',
+                payload={'answer':{}})
+            residuals.record_failed_batch(root,[entry])
+            data=manifest.seal(root,code_revision='test')
+            self.assertEqual(manifest.verify(root),data)
+            path=root/residuals.FAILED_BATCH_FILE
+            original=path.read_bytes()
+            path.write_bytes(original+b'{"tampered":1}\n')
+            with self.assertRaisesRegex(ValueError,'manifest mismatch'):
+                manifest.verify(root)
+            path.write_bytes(original)
+            self.assertEqual(manifest.verify(root),data)
+            path.unlink()
+            with self.assertRaisesRegex(ValueError,'manifest mismatch'):
+                manifest.verify(root)
+
+    def test_fork_destination_loads_and_advances(self):
+        # #111: a fork is only a branch if its destination can
+        # actually be loaded and advanced, not merely if its marker
+        # and folders exist.
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)/'source';w,p=self.initial(root)
+            dest=Path(d)/'branch';run.fork(root,dest)
+            v,q=run.load(dest)
+            self.assertEqual(v['period'],w['period'])
+            with event_journal.Capture(dest,v,engine) as journal:
+                q=play.advance(v,q,origin_root=dest)
+                play.commit(dest,v,q,journal)
+            self.assertEqual(v['period'],w['period']+1)
+
+    def test_journal_check_distinguishes_absent_from_lost(self):
+        # #21: no journal and no archive marker = absent (recorded);
+        # marker present without the journal = lost (refused).
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);name='season-000000-aaaa'
+            self.assertEqual(manifest.journal_check(root,name,0)['status'],'absent')
+            with self.assertRaisesRegex(ValueError,'lost'):
+                manifest.journal_check(root,name,0,world={'event_archive':{'first_id':1}})
+
+    def test_failed_batch_sidecar_is_sealed(self):
+        # B7: the residual sidecar is absorbed into residual_log on read
+        # and read back by observation, so it must be part of the seal.
+        import residuals
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)/'source';self.initial(root)
+            entry=residuals.new_entry({'period':0,'seed':42},site='creation_gate',
+                kind='validation_failed',ref={},reason='invalid answer row',
+                payload={'answer':{}})
+            residuals.record_failed_batch(root,[entry])
+            data=manifest.seal(root,code_revision='test')
+            self.assertIn(residuals.FAILED_BATCH_FILE,data['files'])
+            self.assertEqual(manifest.verify(root),data)
+
     def test_archived_history_is_sealed_and_resumable(self):
         import event_archive
         with tempfile.TemporaryDirectory() as d:

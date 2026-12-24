@@ -1,4 +1,7 @@
+import inspect
+import tempfile
 import unittest
+from pathlib import Path
 import chat,engine as e
 class Test(unittest.TestCase):
     def setUp(self):
@@ -16,3 +19,15 @@ class Test(unittest.TestCase):
     def test_no_external_inference(self):
         with self.assertRaises(ValueError):
             chat.decide(self.w,self.q,1)
+    def test_replay_default_is_not_a_missing_file(self):
+        src=inspect.getsource(chat.main)
+        self.assertNotIn('examples/choices.json',src)
+        self.assertNotIn('examples',src)
+    def test_commit_writes_checkpoint_and_latest(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            chat.commit(root,self.w,None,[])
+            self.assertEqual((root/'LATEST').read_text(), 'season-%06d'%self.w['period'])
+            self.assertTrue((root/('season-%06d'%self.w['period'])/'world.json').is_file())
+            src=inspect.getsource(chat.commit)
+            self.assertIn('fsync',src)

@@ -8,6 +8,25 @@ its own and never imports engine (rng and log callables are passed in).
 
 World state stays plain dict/list/float, scans are in sorted order, and
 stored statistics are rounded to 12 decimal places.
+
+Evidence and adoption semantics (review fixes F1-F4, F6-F9):
+
+- An experience is counted once per holder/domain: re-feeding the same
+  event_id is a no-op, and a zero-weight experience never counts as a
+  prospective trial or hit.
+- Decayed statistics are brought up to the current season whenever they
+  are read for a decision or a record, not only when new input arrives.
+- The complexity penalty applies to forms other than the baseline, so it
+  does not cancel out of every comparison.
+- A hypothesis records, alongside its recent evidence refs (a window of
+  at most RECENT_REFS_MAX ids), how many experiences its statistics
+  actually cover and whether that window is truncated; the prospective
+  refs that earned an adoption are merged into the adoption event.
+- A taught hypothesis that never had a prospective trial is retired
+  silently: it is not reported to its teacher as a failure.
+- Teaching track records are read decayed to the current season.
+- Adoption chooses the eligible candidate with the highest likelihood
+  margin, breaking ties by creation order, never by hyp_id spelling.
 """
 
 import math
@@ -166,7 +185,8 @@ def _active_form(store, adapter, key):
 
 def new_stats(season):
     return {'w': 0.0, 's_o': 0.0, 's_r': 0.0, 's_oo': 0.0, 's_or': 0.0,
-            's_rr': 0.0, 'last_season': season, 'recent_refs': []}
+            's_rr': 0.0, 'last_season': season, 'recent_refs': [],
+            'seen_event_ids': []}
 
 
 def _decay_factor(stats, season, half_life):
@@ -176,20 +196,35 @@ def _decay_factor(stats, season, half_life):
     return 2.0 ** (-dt / half_life), dt
 
 
-def stats_add(stats, o, r, weight, season, half_life, event_id=None):
+def stats_decay_to(stats, season, half_life):
+    """Apply time decay up to `season` in place (no new observation).
+
+    Decisions and records must see the effective (decayed) statistics
+    even in seasons where no new experience arrived, so every read path
+    that depends on the stored values brings them up to date first.
+    """
     gamma, dt = _decay_factor(stats, season, half_life)
     if gamma != 1.0:
         for field in ('w', 's_o', 's_r', 's_oo', 's_or', 's_rr'):
             stats[field] = _round(stats[field] * gamma)
+    if dt > 0:
+        stats['last_season'] = season
+    return stats
+
+
+def stats_add(stats, o, r, weight, season, half_life, event_id=None):
+    seen = stats.setdefault('seen_event_ids', [])
+    if event_id is not None and event_id in seen:
+        return stats
+    stats_decay_to(stats, season, half_life)
     stats['w'] = _round(stats['w'] + weight)
     stats['s_o'] = _round(stats['s_o'] + weight * o)
     stats['s_r'] = _round(stats['s_r'] + weight * r)
     stats['s_oo'] = _round(stats['s_oo'] + weight * o * o)
     stats['s_or'] = _round(stats['s_or'] + weight * o * r)
     stats['s_rr'] = _round(stats['s_rr'] + weight * r * r)
-    if dt > 0:
-        stats['last_season'] = season
     if event_id is not None:
+        seen.append(event_id)
         refs = stats['recent_refs']
         refs.append(event_id)
         del refs[:-RECENT_REFS_MAX]
@@ -210,19 +245,33 @@ def note_outcome(w, store, adapter, o, r, season, event_id=None, weight=1.0):
     stats = store['calib'].get(key)
     if stats is None:
         stats = store['calib'][key] = new_stats(season)
+    # One experience counts once: re-feeding an event_id that this
+    # holder's statistics for this domain already absorbed changes
+    # nothing (no statistics, no prospective score, no surprise).
+    if event_id is not None \
+            and event_id in stats.get('seen_event_ids', []):
+        return store['surprise'].get(key, 0.0)
     active_form = _active_form(store, adapter, key)
     active_err = abs(r - predict(active_form, o))
     # Prospective scoring for candidates: predictions are scored against the
     # outcome as it arrives, before any review in this season can adopt.
-    for hyp_id in sorted(store['hypotheses']):
-        hyp = store['hypotheses'][hyp_id]
-        if hyp['status'] != 'candidate' or hyp['domain_key'] != key:
-            continue
-        hyp['prospective_trials'] += 1
-        cand_err = abs(r - predict(hyp['form'], o))
-        if cand_err < params['tau_hit'] and cand_err < active_err:
-            hyp['prospective_hits'] += 1
-            hyp['last_hit_season'] = season
+    # A zero-weight experience carries no evidence, so it is neither a
+    # prospective trial nor a prospective hit.
+    if weight != 0:
+        for hyp_id in sorted(store['hypotheses']):
+            hyp = store['hypotheses'][hyp_id]
+            if hyp['status'] != 'candidate' or hyp['domain_key'] != key:
+                continue
+            hyp['prospective_trials'] += 1
+            cand_err = abs(r - predict(hyp['form'], o))
+            if cand_err < params['tau_hit'] and cand_err < active_err:
+                hyp['prospective_hits'] += 1
+                hyp['last_hit_season'] = season
+                if event_id is not None:
+                    refs = hyp.setdefault('prospective_refs', [])
+                    if event_id not in refs:
+                        refs.append(event_id)
+                        del refs[:-RECENT_REFS_MAX]
     stats_add(stats, o, r, weight, season, params['half_life'],
               event_id=event_id)
     surprise = store['surprise'].get(key, 0.0)
@@ -240,11 +289,55 @@ def note_outcome(w, store, adapter, o, r, season, event_id=None, weight=1.0):
 def _log_likelihood(stats, form, baseline_form, params):
     sse_base = stats_sse(stats, baseline_form[0], baseline_form[1])
     sse = stats_sse(stats, form[0], form[1])
-    return _round((sse_base - sse) / (2 * params['sigma'] ** 2)
-                  - params['penalty'])
+    # The penalty is the cost of departing from the baseline form.  A
+    # penalty charged to every form alike (the baseline included) cancels
+    # out of every comparison this module makes and could never act as
+    # the experimental variable it is registered as.
+    penalty = 0.0 if tuple(form) == tuple(baseline_form) \
+        else params['penalty']
+    return _round((sse_base - sse) / (2 * params['sigma'] ** 2) - penalty)
 
 
-def review_domain(w, store, adapter, season, log):
+def _stance_learning_bias(w, store, hyp, key):
+    """Bias from the (a')-5 learning_effect slot (C-10).
+
+    For each institution the holder belongs to whose current
+    hypothesis stance matches this candidate (by form and domain,
+    when the stance carries them), the slot installed in the stance
+    type registry is called and its bounded bias summed.  Returns
+    0.0 when no slot is installed or no stance matches, so worlds
+    without the cognitive interface are unchanged.
+    """
+    try:
+        import stances
+    except Exception:
+        return 0.0
+    if not stances.enabled(w):
+        return 0.0
+    entry = stances.CONTENT_TYPES.get('hypothesis') or {}
+    effect = entry.get('learning_effect')
+    if not callable(effect):
+        return 0.0
+    holder_id = store['holder_id']
+    total = 0.0
+    for g in w.get('institutions', {}).values():
+        if holder_id not in g.get('members', []):
+            continue
+        current = stances.current_stance(w, g, 'hypothesis')
+        if current is None:
+            continue
+        content = current.get('content') or {}
+        form = content.get('form')
+        if form is not None and list(form) != list(hyp['form']):
+            continue
+        domain = content.get('domain_key')
+        if domain is not None and domain != key:
+            continue
+        total += effect(w, g, holder_id, key)
+    return max(-0.25, min(0.25, total))
+
+
+def review_domain(w, store, adapter, season, log, dormancy_only=False):
     """Run one review pass for a domain; returns the transitions that occurred.
 
     Stage 0 stops at recording evidence_refs on the adoption event; past
@@ -274,12 +367,22 @@ def review_domain(w, store, adapter, season, log):
                 payload={'holder_id': holder_id, 'domain_key': key,
                          'form': list(hyp['form']), 'season': season})
             transitions.append({'kind': 'dormant', 'hyp_id': hyp_id})
-            if hyp.get('origin') == 'taught':
+            if hyp.get('origin') == 'taught' \
+                    and hyp.get('prospective_trials', 0) > 0:
+                # Only a taught candidate that actually had prospective
+                # trials and failed to be adopted counts as a teaching
+                # failure; one that never got a trial says nothing
+                # about its teacher.
                 _teaching_feedback(w, hyp, False, season, params)
 
+    if dormancy_only:
+        return transitions
     stats = store['calib'].get(key)
     if stats is None:
         return transitions
+    # Judge and record on the statistics as they stand this season:
+    # decay applies to elapsed time, not only to seasons with input.
+    stats_decay_to(stats, season, params['half_life'])
     if stats['w'] < params['n_min']:
         return transitions
     if store['surprise'].get(key, 0.0) <= params['theta_review']:
@@ -322,6 +425,17 @@ def review_domain(w, store, adapter, season, log):
             'prospective_trials': 0,
             'origin': params['origin'],
             'evidence_refs': list(stats['recent_refs']),
+            # evidence_refs is only the most recent RECENT_REFS_MAX ids,
+            # while the likelihood is computed from sufficient statistics
+            # covering every absorbed experience.  Record the covered
+            # total and whether the window is truncated, so the scope
+            # mismatch is visible instead of silent.
+            'evidence_total': len(stats.get('seen_event_ids',
+                                            stats['recent_refs'])),
+            'evidence_refs_truncated':
+                len(stats.get('seen_event_ids', stats['recent_refs']))
+                > len(stats['recent_refs']),
+            'prospective_refs': [],
             'created_season': season,
             'adopted_season': None,
             'abandoned_season': None,
@@ -331,9 +445,13 @@ def review_domain(w, store, adapter, season, log):
         transitions.append({'kind': 'candidate_created', 'hyp_id': hyp_id,
                             'form': [a, b]})
 
-    # Adoption: the first candidate (sorted hyp_id order) that clears the
-    # adoption threshold and has enough prospective hits replaces the active
-    # hypothesis.
+    # Adoption: among the candidates that clear the adoption threshold
+    # and have enough prospective hits, the one with the highest
+    # likelihood margin over the active form replaces it.  Ties are
+    # broken by creation order (season, then the numeric sequence in the
+    # hyp_id), so the outcome never depends on the hyp_id's spelling --
+    # a lexicographic scan would visit seq 10 before seq 2.
+    eligible = []
     for hyp_id in sorted(store['hypotheses']):
         hyp = store['hypotheses'][hyp_id]
         if hyp['status'] != 'candidate' or hyp['domain_key'] != key:
@@ -346,28 +464,62 @@ def review_domain(w, store, adapter, season, log):
             # prospective record, with the pre-registered lower hit count;
             # the sender's teaching track record enters the adoption score
             # as a single term, scaled by teach_trust_coef (0 = absent).
+            # The track record is read decayed to the current season, not
+            # as of its last write.
             required_hits = params['m_hits_taught']
+            stance_bias = _stance_learning_bias(w, store, hyp, key)
+            if stance_bias:
+                threshold = _round(threshold - stance_bias)
             sender = w.get('beliefs', {}).get(hyp.get('taught_from'))
             if sender is not None:
                 tstats = sender['teaching'].get(key)
                 if tstats is not None:
-                    mean, _sd = teaching_mean_sd(tstats)
+                    mean, sd = teaching_mean_sd(
+                        tstats, season=season,
+                        half_life=params['half_life'])
+                    # The trust term uses the record's lower
+                    # confidence bound, not its mean alone (review3
+                    # G3 #203): a record with the same mean but few
+                    # observations (large sd) earns less threshold
+                    # relief than a well-observed one, and a record
+                    # whose bound is not positive earns none.
+                    trust = max(0.0, mean - sd)
                     threshold = _round(
-                        threshold - params['teach_trust_coef'] * mean)
+                        threshold - params['teach_trust_coef'] * trust)
         if score - l_active < threshold:
             continue
         if hyp['prospective_hits'] < required_hits:
             continue
+        eligible.append((hyp_id, hyp, score - l_active))
+    if eligible:
+        def _rank(entry):
+            hyp_id, hyp, margin = entry
+            try:
+                seq = int(hyp_id.rpartition(':')[2])
+            except ValueError:
+                seq = 1 << 30
+            return (-margin, hyp.get('created_season', 0), seq, hyp_id)
+        hyp_id, hyp, _margin = min(eligible, key=_rank)
         old_id = store['active'].get(key)
         hyp['status'] = 'held'
         hyp['adopted_season'] = season
         store['active'][key] = hyp_id
-        refs = [make_ref(event_id, 'evidence')
-                for event_id in hyp['evidence_refs']]
+        # The adoption event must reference the evidence that actually
+        # earned the adoption: the candidate's creation-time refs plus
+        # the prospective hits recorded since (for a taught candidate,
+        # the receiver's own hits, not only the sender's refs).
+        merged_refs = list(dict.fromkeys(
+            list(hyp['evidence_refs'])
+            + list(hyp.get('prospective_refs', []))))
+        hyp['evidence_refs'] = merged_refs
+        refs = [make_ref(event_id, 'evidence') for event_id in merged_refs]
         if old_id is not None:
             refs.append(make_ref(old_id, 'belief'))
         log(w, 'belief.hypothesis_adopted', actor=holder_id, hyp=hyp_id,
-            form=list(hyp['form']), refs=refs)
+            form=list(hyp['form']), refs=refs,
+            evidence_total=hyp.get('evidence_total', len(merged_refs)),
+            evidence_refs_truncated=bool(
+                hyp.get('evidence_refs_truncated', False)))
         transitions.append({'kind': 'adopted', 'hyp_id': hyp_id,
                             'form': list(hyp['form'])})
         if hyp.get('origin') == 'taught':
@@ -384,7 +536,6 @@ def review_domain(w, store, adapter, season, log):
                          'superseded_by': hyp_id})
             transitions.append({'kind': 'superseded', 'hyp_id': old_id,
                                 'by': hyp_id})
-        break
     return transitions
 
 
@@ -425,11 +576,23 @@ def teach_candidate(w, sender_store, receiver_store, hyp_id, season, log):
         'taught_from': sender_store['holder_id'],
         'source_hyp_id': hyp_id,
         'evidence_refs': list(source['evidence_refs']),
+        'evidence_total': source.get('evidence_total',
+                                     len(source['evidence_refs'])),
+        'evidence_refs_truncated': bool(
+            source.get('evidence_refs_truncated', False)),
+        'prospective_refs': [],
         'created_season': season,
         'adopted_season': None,
         'abandoned_season': None,
         'last_hit_season': None,
     }
+    # Keep rule_experience's teacher index current for the new
+    # taught_from-bearing hypothesis (lazy import: rule_experience
+    # imports this module).
+    import rule_experience
+    rule_experience.index_note_taught(
+        w, sender_store['holder_id'], receiver_store['holder_id'],
+        new_id)
     refs = [make_ref(event_id, 'evidence')
             for event_id in source['evidence_refs']]
     refs.append(make_ref(hyp_id, 'belief'))
@@ -476,8 +639,21 @@ def teaching_add(store, key, success, season, half_life, event_id=None,
     return stats
 
 
-def teaching_mean_sd(stats):
+def teaching_mean_sd(stats, season=None, half_life=None):
+    """Mean/sd of a teaching track record.
+
+    When `season` and `half_life` are given, the record is first decayed
+    towards the Beta(1, 1) prior as of that season (the same decay
+    teaching_add applies at write time), so a stale record does not read
+    at its last-written strength.  The stored record is not mutated.
+    """
     alpha, beta = stats['alpha'], stats['beta']
+    if season is not None and half_life is not None:
+        dt = season - stats['last_season']
+        if dt > 0:
+            gamma = 2.0 ** (-dt / half_life)
+            alpha = 1.0 + gamma * (alpha - 1.0)
+            beta = 1.0 + gamma * (beta - 1.0)
     total = alpha + beta
     mean = alpha / total
     sd = math.sqrt(alpha * beta / (total * total * (total + 1.0)))
@@ -486,7 +662,9 @@ def teaching_mean_sd(stats):
 
 # --- value history (recording only; simulation code never reads it) ----------
 
-def record_values(w, season):
+def record_values(w, season, half_life=None):
+    if half_life is None:
+        half_life = DEFAULTS['half_life']
     history = w.setdefault('belief_history', {})
     season_row = history.setdefault(str(season), {})
     for holder_id in sorted(w.get('beliefs', {})):
@@ -500,6 +678,10 @@ def record_values(w, season):
             if hyp_id is not None:
                 form = list(store['hypotheses'][hyp_id]['form'])
             stats = store['calib'].get(key)
+            if stats is not None:
+                # Record the effective evidence at this season, decayed
+                # over any input-free interval since the last update.
+                stats_decay_to(stats, season, half_life)
             row[key] = {
                 'form': form,
                 'w': stats['w'] if stats is not None else 0.0,

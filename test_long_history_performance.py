@@ -1,6 +1,8 @@
 """Exact history sharing and deterministic dispatch regression tests."""
 import copy
+import statistics
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from fractions import Fraction as F
@@ -37,6 +39,37 @@ class LongHistoryTests(unittest.TestCase):
             for name in ('physics_state.json','physics.jsonl'):
                 self.assertEqual((a/name).read_bytes(),(b/name).read_bytes())
             self.assertEqual(q.events[-2],p.events[-2])
+
+    def test_deep_history_growth_rate_is_capped(self):
+        # Growth-rate cap for the deep-history transition loop above.
+        # Basis: the 2026-12-20 measurement record for the long-run cost
+        # bundle (CivChat_第4群_長期ラン計算量_計測記録_2026-12-20.md)
+        # reads growth by doubling ratios: near-linear items measure
+        # about 2x per doubling, while quadratic items measure about 4x
+        # or more per doubling (e.g. item #25: 4x entries -> about 20x
+        # cumulative time). At introduction this loop measured, on the
+        # development VM, medians of 0.013s / 0.026s / 0.054s for
+        # 275 / 550 / 1100 transitions (ratios about 2.0). The cap of
+        # 3.2 per doubling sits between the linear and quadratic
+        # readings, with room for shared-CI timing noise; medians of 3
+        # runs are compared so a single slow run cannot trip it.
+        def run(n):
+            p=engine([branch('root','old')])
+            target=Target(60,'shop','plate')
+            start=time.perf_counter()
+            for i in range(n):
+                bid=next(iter(p.active))
+                s=Source(f's{i}','creation',55,str(i))
+                b=Branch(str(i),F(1),{target:Record(s.text,s.id)},{s.id:s})
+                p.transition({bid:[b]},reason='intervention',intervention=True)
+            return time.perf_counter()-start
+        scales=(550,1100,2200)
+        run(scales[0])
+        medians=[statistics.median(run(n) for _ in range(3)) for n in scales]
+        for smaller,larger in zip(medians,medians[1:]):
+            self.assertLessEqual(larger/smaller,3.2,
+                f'growth ratio {larger/smaller:.2f} exceeds cap 3.2 '
+                f'(medians {medians})')
 
     def test_contact_order_and_relation_addition(self):
         w={'actors':{k:{'location':site,'alive':alive} for k,site,alive in

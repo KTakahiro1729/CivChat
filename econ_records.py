@@ -11,7 +11,10 @@ the identical event stream and -- record keys aside -- the identical
 world state (the established record-layer practice, cf. history_base).
 
 Vessels carry no value-laden quantity of their own: no common unit, no
-price, no rate, no score. A leg of an exchange is a single typed item
+price, no rate, no score. A time leg has no destination ('to' is
+None): labour hours are spent by the debtor and received by no one
+as hours; the beneficiary is named on the obligation record. A leg
+of an exchange is a single typed item
 (currency cents as they already are in the current ledger, an object, an
 obligation, a span of time); the vessel never converts between them.
 
@@ -50,6 +53,7 @@ evidence that the records agree with the real flows. (Contrast
 material_economy.audit(), which does reconcile its own ledger.)
 """
 
+import math
 from copy import deepcopy
 
 import history_base
@@ -136,6 +140,18 @@ def obligation_item(cid):
     return {'type': 'obligation', 'obligation': cid}
 
 
+def time_item(hours):
+    # Same criterion as the behaviour layer (econ_base.time_item,
+    # review110 B-21): bool is not a duration, and NaN / infinity /
+    # negative hours are refused. The old check here was
+    # isinstance(hours, (int, float)) and hours >= 0, which bool
+    # passes as an int and NaN passes because NaN < 0 is False.
+    if isinstance(hours, bool) or not isinstance(hours, (int, float)) \
+            or not math.isfinite(hours) or hours < 0:
+        raise ValueError('time item needs finite nonnegative hours')
+    return {'type': 'time', 'hours': hours}
+
+
 def leg(frm, to, item):
     return {'from': frm, 'to': to, 'item': item}
 
@@ -155,8 +171,7 @@ def _validate_item(item):
     elif kind == 'obligation':
         obligation_item(item['obligation'])
     elif kind == 'time':
-        if not isinstance(item['hours'], (int, float)) or item['hours'] < 0:
-            raise ValueError('time item needs nonnegative hours')
+        time_item(item['hours'])
     return item
 
 
@@ -184,6 +199,9 @@ def validate_exchange(record):
     for row in record['legs']:
         if not isinstance(row, dict) or set(row) != LEG_KEYS:
             raise ValueError('legs have from/to/item')
+        if row['to'] is None and row['item'].get('type') != 'time':
+            raise ValueError('only a time leg may have no destination: '
+                             'time is spent, not received')
         if row['from'] == row['to']:
             raise ValueError('a leg moves between two parties')
         _validate_item(row['item'])
@@ -217,7 +235,7 @@ def record_sale(w, seller, buyer, oid, cents, event):
 def validate_obligation(record):
     if not isinstance(record, dict):
         raise ValueError('obligation record must be an object')
-    extra = set(record) - OBLIGATION_KEYS
+    extra = set(record) - OBLIGATION_KEYS - {'backfilled'}
     if extra:
         raise ValueError(
             f'unknown obligation record keys: {sorted(extra)}')
@@ -291,8 +309,7 @@ def _obligation_subject(row):
             subject = {'type': 'object', 'object': row_subject['object'],
                        'units': row_subject['units'], 'action': 'pay'}
         elif denomination == 'labor':
-            subject = {'type': 'time', 'hours': row_subject['hours'],
-                       'action': row_subject['action']}
+            subject = {'type': 'time', 'hours': row_subject['hours']}
         # currency / medium: the subject stays the currency subject
         # assembled above; only the denomination follows the row.
     return subject, denomination
@@ -328,19 +345,47 @@ def record_issue(w, row, event):
     return deepcopy(record)
 
 
+def _issue_event_period(w, cid):
+    """Period of a contract's issue event, if the event is still held.
+
+    Issue is logged unconditionally (contracts.issue / cash_loan), so
+    the event stream knows the real establishment period even for
+    contracts issued while this record layer was off.
+    """
+    for event in w.get('events', []):
+        if event.get('kind') == 'contract_issued' \
+                and event.get('contract') == cid:
+            return event.get('period')
+    return None
+
+
 def backfill_obligations(w):
     """Register obligation records for contracts issued unrecorded.
 
     The migration half of mid-life enablement (configure, review2 G1
-    #8). Only still-open rows are backfilled: a row already settled
-    before enablement is history the record layer never saw, and
-    inventing an established-only record for it would misstate it.
-    A backfilled record carries no refs and no establishing exchange:
-    the issue event predates the layer and fabricating either would
-    invent evidence. Its opening state is dated with the migration
-    period (the world's current event dating, w['period'] + 1), not
-    the original issue period, which this layer cannot know.
-    Returns the contract ids backfilled, in ledger order.
+    #8), extended by review3 G1 #50/#51/#52:
+
+    - A contract that already has a record is reconciled, not skipped:
+      a creditor change made while recording was off is applied to the
+      record (#50), and a settlement made while recording was off is
+      appended as the record's closing state (#51). Without this, the
+      stale record later made record_assign raise against the real
+      ledger and left settled debts reading as open.
+    - A still-open row with no record is backfilled. Its establishment
+      is dated with the contract's actual issue-event period when that
+      event is still held -- not the migration period, which would
+      misdate the establishment and turn sound earlier references to
+      the contract into apparent future references (#52/#54). The
+      record is marked 'backfilled' so a migrated record is never
+      indistinguishable from one written at issue. It carries no refs
+      and no establishing exchange: fabricating either would invent
+      evidence.
+    - A row already settled before enablement that has no record is
+      still not backfilled: it is history the record layer never saw,
+      and inventing an established-only record for it would misstate
+      it.
+
+    Returns the contract ids newly backfilled, in ledger order.
     """
     ledger = w.get('contracts', {})
     if not ledger:
@@ -350,17 +395,36 @@ def backfill_obligations(w):
     done = []
     for cid in sorted(ledger, key=lambda c: (len(c), c)):
         row = ledger[cid]
-        if cid in store or row.get('status') != 'open':
+        if cid in store:
+            record = store[cid]
+            if record['creditor'] != row['lender']:
+                record['creditor'] = row['lender']
+            if row.get('status') != 'open' \
+                    and record['states'][-1]['state'] == 'established':
+                outcome = row['status']
+                state = 'fulfilled' if outcome in ('paid', 'returned') \
+                    else 'unfulfilled'
+                record['states'].append(
+                    {'state': state,
+                     'period': row.get('settled_period', period),
+                     'outcome': outcome})
+            validate_obligation(record)
+            continue
+        if row.get('status') != 'open':
             continue
         subject, denomination = _obligation_subject(row)
-        record = {'version': VERSION, 'id': cid, 'period': period,
+        issued_period = _issue_event_period(w, cid)
+        record = {'version': VERSION, 'id': cid,
+                  'period': issued_period if issued_period is not None
+                  else period,
                   'kind': row['kind'], 'creditor': row['lender'],
                   'debtor': row['borrower'],
                   'beneficiary': row['borrower'], 'subject': subject,
                   'denomination': denomination, 'due': row['due'],
                   'states': [{'state': 'established',
-                              'period': period}],
-                  'refs': []}
+                              'period': issued_period
+                              if issued_period is not None else period}],
+                  'refs': [], 'backfilled': True}
         validate_obligation(record)
         store[cid] = deepcopy(record)
         done.append(cid)

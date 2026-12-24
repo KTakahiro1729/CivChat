@@ -28,8 +28,9 @@ local llama.cpp server. Only simulation state is sent. Every call is
 recorded (model id, full prompt and response, seconds, usageMetadata) in
 llm_propose_log.jsonl inside the run directory. A failed call is retried
 once by generate(); after that the request falls back to no-idea rows,
-exactly like a local generation failure, so a Gemini outage never stops
-the run. Gemini responses pass through normalize_candidates() in
+so a Gemini outage never stops the run. A local-source communication
+failure is different: it is recorded as a residual and stops the run
+instead of falling back (see auto_propose). Gemini responses pass through normalize_candidates() in
 generate() (Gemini path only): mixed-form no-idea candidates are
 rewritten to the canonical {"no_idea": reason} form before engine
 validation, and placeholder-only ones are rejected.
@@ -101,8 +102,46 @@ class Server:
         self.base = f"http://127.0.0.1:{cfg['port']}"
         self.proc = None
 
+    def _health_status(self):
+        try:
+            with urllib.request.urlopen(self.base + '/health', timeout=2) as r:
+                return r.status
+        except Exception:
+            return None
+
+    def _verify_identity(self):
+        """True if the answering server reports this run's model.
+
+        llama-server exposes /props with the loaded model path. A server
+        that answers /health but reports a different model (or another
+        program's 404) is not the server started here (E-12).
+        Returns None when no model identity can be read at all.
+        """
+        for route in ('/props', '/v1/models'):
+            try:
+                with urllib.request.urlopen(self.base + route, timeout=2) as r:
+                    if r.status != 200:
+                        continue
+                    data = json.load(r)
+            except Exception:
+                continue
+            reported = None
+            if isinstance(data, dict):
+                reported = data.get('model_path') or data.get('model_alias') or data.get('model')
+                rows = data.get('data')
+                if reported is None and isinstance(rows, list) and rows and isinstance(rows[0], dict):
+                    reported = rows[0].get('id') or rows[0].get('model')
+            if reported is None:
+                continue
+            return Path(str(reported)).name == Path(str(self.cfg['model'])).name
+        return None
+
     def __enter__(self):
         cfg = self.cfg
+        if self._health_status() == 200:
+            raise ValueError(f"port {cfg['port']} is already serving /health; "
+                             "refusing to treat another server as the local LLM "
+                             "(set CIVCHAT_LLM_PORT to a free port)")
         self.proc = subprocess.Popen(
             [str(cfg['server']), '-m', str(cfg['model']), '--port', str(cfg['port']),
              '-c', str(cfg['context']), '-t', str(cfg['threads']), '--log-disable'],
@@ -133,12 +172,16 @@ class Server:
             if self.proc.poll() is not None:
                 raise ValueError(f"llama-server exited early (rc={self.proc.returncode}); "
                                  f"model={self.cfg['model']}")
-            try:
-                with urllib.request.urlopen(self.base + '/health', timeout=2) as r:
-                    if r.status == 200:
-                        return
-            except Exception:
-                time.sleep(1)
+            if self._health_status() == 200:
+                # A 200 alone does not prove the responder is the server
+                # started here: another server may already own the fixed
+                # port. Only a verified model identity counts (E-12).
+                if self._verify_identity():
+                    return
+                raise ValueError(f"a server on port {self.cfg['port']} answered /health "
+                                 "but does not report the configured model; "
+                                 "refusing to treat it as the local LLM")
+            time.sleep(1)
         raise ValueError(f"llama-server did not become healthy on port {self.cfg['port']}")
 
     def chat(self, messages, schema=None, max_tokens=650, temperature=0.8):
@@ -364,13 +407,20 @@ def fallback_rows(err):
             {"no_idea": f"generation failed ({err}); prioritized other errands"}]
 
 
-def generate(server, row, failures=None):
-    """Generate and engine-validate 3 candidates; None after ATTEMPTS failures."""
+def generate(server, row, failures=None, errors=None):
+    """Generate and engine-validate 3 candidates; None after ATTEMPTS failures.
+
+    Communication failures from server.chat are collected in errors (when
+    given) instead of being silently swallowed, so the caller can record
+    why generation failed (E-13).
+    """
     gemini = isinstance(server, GeminiBackend)
     for _ in range(ATTEMPTS):
         try:
             text = server.chat(propose_prompt(row, gemini=gemini), schema=CAND_SCHEMA)
-        except Exception:
+        except Exception as exc:
+            if errors is not None:
+                errors.append(f'{type(exc).__name__}: {exc}')
             continue
         content = text
         try:
@@ -413,11 +463,30 @@ def auto_propose(root, w, p, cfg):
             t0 = time.time()
             seen = len(getattr(server, 'records', []))
             failed = []
-            rows = generate(server, request_row(q), failures=failed)
+            comm_errors = []
+            rows = generate(server, request_row(q), failures=failed, errors=comm_errors)
             for f in failed:
                 residuals.append(w, site='validation', kind='validation_failed',
                                  ref={'request_id': q['id']},
                                  reason=f['error'], payload=f['content'])
+            if rows is None and comm_errors and cfg.get('source') != 'gemini':
+                # Local source: the module contract is that a failed call
+                # stops the run instead of silently substituting material.
+                # Record the communication failure durably (the in-memory
+                # world is discarded when the run stops) and stop, rather
+                # than publishing no-idea candidates that make a transport
+                # failure look like the resident having no idea (E-13).
+                # The Gemini source keeps its documented fallback; its
+                # backend already logs every call, failures included.
+                entries = [residuals.append(w, site='llm_propose',
+                                            kind='generation_failed',
+                                            ref={'request_id': q['id']},
+                                            reason=err, payload=err)
+                           for err in comm_errors]
+                residuals.record_failed_batch(root, entries)
+                raise RuntimeError(
+                    f"local LLM communication failed for request {q['id']}: "
+                    f"{comm_errors[-1]}")
             fallback = rows is None
             if fallback:
                 rows = fallback_rows('no valid candidates from the propose source')

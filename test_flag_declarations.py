@@ -70,6 +70,63 @@ class DeclarationTest(unittest.TestCase):
         self.assertEqual(fd.isolated_names(ns),
                          ['--mortality-law', '--learning'])
 
+    def test_dependency_violations_use_declared_requires(self):
+        # U-29: the module dependencies are declared once, in this
+        # table, and violations are derived from the declaration.
+        import types
+        values = {flag.dest: (True if flag.action == 'store_true'
+                              else None)
+                  for flag in fd.FLAGS}
+        ns = types.SimpleNamespace(**values)
+        self.assertEqual(fd.dependency_violations(ns), [])
+        ns.stances = False
+        self.assertEqual(fd.dependency_violations(ns),
+                         [('--procedure-versions', '--stances')])
+        ns.institution_slots = False
+        self.assertIn(('--institution-links', '--institution-slots'),
+                      fd.dependency_violations(ns))
+        ns.procedure_versions = False
+        ns.procedure_archive_capacity = 5
+        self.assertIn(('--procedure-archive-capacity',
+                       '--procedure-versions'),
+                      fd.dependency_violations(ns))
+
+    def test_advance_settings_gate_covers_every_flag_it_applies(self):
+        # D-02/D-13 (new review 110, 2026-12-21): the settings block in
+        # cli_commands/advance.py is entered only when its hand-written
+        # gate condition names at least one of the flags it applies, and
+        # the --out requirement gate uses the same list.  A flag applied
+        # inside the block but absent from a gate is silently ignored
+        # when specified alone.  Derive both sides from the source so a
+        # future flag cannot drift out of the gates unnoticed.
+        import pathlib, re
+        src = pathlib.Path('cli_commands/advance.py').read_text()
+        lines = src.splitlines()
+        gates = [ln for ln in lines
+                 if 'args.annual_review is not None or' in ln]
+        self.assertEqual(len(gates), 2)
+        gate_dests = [set(re.findall(r'args\.([a-z0-9_]+)', g))
+                      for g in gates]
+        start = lines.index(gates[1])
+        body = []
+        for ln in lines[start + 1:]:
+            if ln.startswith('    if args.warmup'):
+                break
+            body.append(ln)
+        body_dests = set(re.findall(r'args\.([a-z0-9_]+)',
+                                    '\n'.join(body)))
+        # Sub-parameters guarded by an explicit requires-check earlier
+        # in run() (they raise instead of being ignored when their
+        # parent flag is absent) are not part of the gate's job.
+        guarded = set()
+        for ln in lines[:lines.index(gates[0])]:
+            if 'raise ValueError' in ln:
+                guarded.update(re.findall(r'args\.([a-z0-9_]+)', ln))
+        for dests in gate_dests:
+            self.assertEqual(body_dests - dests - guarded, set())
+        self.assertEqual(gate_dests[0] - {'prepare_only', 'out'},
+                         gate_dests[1])
+
     def test_all_on_argv_covers_declared_flags(self):
         configs = dict(fd.derive_baseline_configs())
         argv = configs['all_on']

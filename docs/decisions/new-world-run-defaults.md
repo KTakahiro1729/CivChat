@@ -10,7 +10,7 @@ Decision (owner chose option B; Q2 and Q3 as recommended):
 
 ## Addendum: naming rules and legacy markers (this PR)
 
-- A new year0 world also gets `naming_rules=1`. `--legacy-run` now also skips the `init_v2`, `pop_tracked`, `food_pressure`, `minor_mortality`, `no_adult_replenish` and `naming_rules` markers (env `CIVCHAT_LEGACY_*` still work for tools/ A/B scripts). Saves keep their own markers.
+- A new year0 world also gets `naming_rules=1`. `--legacy-run` now also skips the `init_v2`, `pop_tracked`, `food_pressure`, `minor_mortality`, `no_adult_replenish` and `naming_rules` markers (the `CIVCHAT_LEGACY_*` environment variables do not switch anything in the current code; the A/B tools under tools/ stop with an explanatory message instead -- see docs/decisions/optin-inventory-2026-12-16.md, A-06). Saves keep their own markers.
 - Not defaulted (undecided, measure later): demographic cohorts -> cohort migration -> material economy; political/diplomatic, structural, affective, functional, opaque, causal, conditional-history. World assumptions (affect contagion, mortality law, credit term, sf-off, scenario files) stay explicit.
 - Comparison (`tools/defaults_exp/ab.py`, commit 61fb3f7 + this PR, 10 years, 3 seeds, `--phase off --annual-review off`; seeds native/41/42; old = `--legacy-run`):
 

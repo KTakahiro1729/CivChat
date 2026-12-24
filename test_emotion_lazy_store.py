@@ -375,6 +375,64 @@ class EmotionLazyStoreTests(unittest.TestCase):
         self.assertEqual(storage_profile.emotion_prefix_violations(
             self.records, out), [])
 
+    def test_split_summary_split_keeps_appended_rows(self):
+        # C-06 regression (work ledger: read -> append -> split ->
+        # summary -> split -> full restore, row counts must match).
+        # summary() releases each actor after consuming it; before the
+        # fix, the split's _note_committed made the appended actor look
+        # unchanged since load, release dropped it, and the next split
+        # permanently wrote the load-time rows.
+        import emotions
+        records = {actor: [srow(actor, p) for p in range(1, 6)]
+                   for actor in self.actors}
+        first = self.root / 'season-c06-1'
+        first.mkdir()
+        state = emotion_storage.split(first, {'emotion_records': records},
+                                      dedup=True)
+        lazy = emotion_storage.restore_lazy(first, state)
+        store = lazy['emotion_records']
+        store['actor-5'].append(srow('actor-5', 6))
+        second = self.root / 'season-c06-2'
+        second.mkdir()
+        emotion_storage.split(second, lazy, dedup=True, previous=first)
+        world = {'emotion_records': store, 'actors': {},
+                 'affect_state': {}, 'affect_effects': {}}
+        emotions.summary(world, 6, _API, span=6)
+        # The appended actor survived the summary's release.
+        self.assertEqual(len(store['actor-5']), 6)
+        third = self.root / 'season-c06-3'
+        third.mkdir()
+        state3 = emotion_storage.split(third, lazy, dedup=True,
+                                       previous=second)
+        restored = emotion_storage.restore(third, state3)['emotion_records']
+        for actor in self.actors:
+            expected = 6 if actor == 'actor-5' else 5
+            self.assertEqual(len(restored[actor]), expected, actor)
+        self.assertEqual([r['id'] for r in restored['actor-5']],
+                         [r['id'] for r in store['actor-5']])
+
+    def test_split_does_not_materialize_untouched_actors(self):
+        # C-07: a differential split over a lazy store must not load
+        # every actor (defeating the lazy read), nor keep them resident.
+        state = emotion_storage.split(self.first, self.world, dedup=True)
+        lazy = emotion_storage.restore_lazy(self.first, state)
+        store = lazy['emotion_records']
+        self.assertEqual(store._cache, {})
+        second = self.next_folder(2)
+        emotion_storage.split(second, lazy, dedup=True, previous=self.first)
+        self.assertEqual(store._cache, {})
+        self.assertEqual(emotion_storage.last_split_stats['changed_actors'], 0)
+        self.assertEqual(emotion_storage.last_split_stats['reused_actors'],
+                         len(self.actors))
+        # With one actor appended, only that actor is materialized.
+        store['actor-5'].append(row('actor-5', 30))
+        third = self.next_folder(3)
+        emotion_storage.split(third, lazy, dedup=True, previous=second)
+        self.assertEqual(set(store._cache), {'actor-5'})
+        self.assertEqual(emotion_storage.last_split_stats['changed_actors'], 1)
+        self.assertEqual(emotion_storage.last_split_stats['reused_actors'],
+                         len(self.actors) - 1)
+
     def test_lazy_empty_records(self):
         folder = self.next_folder(2)
         state = emotion_storage.split(folder, {'emotion_records': {},

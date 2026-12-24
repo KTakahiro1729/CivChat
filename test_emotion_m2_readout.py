@@ -127,6 +127,20 @@ class PureReadout(unittest.TestCase):
         set_row(w, k, **{'怒り': [0.5, 0.5]})
         self.assertIsNone(ee.m2_vector(w, k, '怒り'))
 
+    def test_malformed_contents_return_none(self):
+        # Finding 94: right length is not enough -- string, NaN,
+        # infinite, boolean and out-of-range elements are all
+        # malformed, so ingest keeps the species vector.
+        for bad in ('x', float('nan'), float('inf'), True, 1.5, -1.5, None):
+            w = make_world(readout=True)
+            k = person(w)
+            set_row(w, k, **{'怒り': [0.1] * 6 + [bad]})
+            self.assertIsNone(ee.m2_vector(w, k, '怒り'), repr(bad))
+        w = make_world(readout=True)
+        k = person(w)
+        set_row(w, k, **{'怒り': 'abcdefg'})
+        self.assertIsNone(ee.m2_vector(w, k, '怒り'))
+
     def test_child_label_carried_by_row_is_read(self):
         w = make_world(readout=True)
         k = person(w)

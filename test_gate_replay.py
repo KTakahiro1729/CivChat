@@ -46,10 +46,158 @@ class GateLogTests(unittest.TestCase):
             gate_log.record_plan(root, dict(plan, target=12))
             self.assertEqual(gate_log.target_period(root), 12)
 
+    def test_require_raises_when_append_fails(self):
+        # #23: a decision that could not be recorded must surface,
+        # not silently leave a non-replayable run.
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(gate_log, 'append', return_value=False):
+                with self.assertRaisesRegex(RuntimeError, 'not replayable'):
+                    gate_log.require(Path(tmp), 'review', 4, {}, {})
+
     def test_append_rejects_unknown_gate(self):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(ValueError):
                 gate_log.append(Path(tmp), 'nonsense', 0, {}, {})
+
+
+class CountingFile:
+    """File proxy that counts the bytes read through it."""
+
+    def __init__(self, raw, counter):
+        self._raw = raw
+        self._counter = counter
+
+    def read(self, size=-1):
+        data = self._raw.read(size)
+        self._counter[0] += len(data)
+        return data
+
+    def __getattr__(self, name):
+        return getattr(self._raw, name)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return self._raw.__exit__(*exc)
+
+
+class GateLogTailTests(unittest.TestCase):
+    """Append must stay incremental: it reads only the tail of the
+    log, and the entries it produces are the ones a full read of the
+    pre-change implementation would have produced."""
+
+    def reference_append(self, root, gate, period, context, payload):
+        # The pre-change algorithm: read every entry, then append.
+        entries = gate_log.load(root)
+        if gate == 'plan' and entries and entries[-1]['gate'] == 'plan' \
+                and entries[-1]['payload'] == payload:
+            return
+        entry = {'seq': len(entries), 'period': period, 'gate': gate,
+                 'context': context, 'payload': payload}
+        with gate_log.path(root).open('a', encoding='utf-8') as f:
+            f.write(gate_log._canonical(entry) + '\n')
+
+    def sequence(self):
+        plan = {'start': 0, 'target': 8,
+                'segments': [{'end': 8, 'phase': 'keep'}]}
+        return [
+            ('plan', 0, {}, plan),
+            ('plan', 0, {}, plan),  # duplicate plan: recorded once
+            ('batch_propose', 4, {'requests': ['4:a']}, {'4:a': []}),
+            ('batch_answer', 4, {'requests': ['4:a'], 'current': '4:a'},
+             {'4:a': {'defer': '理由'}}),
+            ('review', 8, {}, {'period': 8, 'ok': True}),
+            ('plan', 8, {}, {'start': 8, 'target': 12, 'segments': []}),
+        ]
+
+    def test_append_matches_full_read_reference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            new_root = Path(tmp) / 'new'
+            ref_root = Path(tmp) / 'ref'
+            new_root.mkdir()
+            ref_root.mkdir()
+            for gate, period, context, payload in self.sequence():
+                self.assertTrue(gate_log.append(
+                    new_root, gate, period, context, payload))
+                self.reference_append(ref_root, gate, period, context,
+                                      payload)
+                self.assertEqual(gate_log.load(new_root),
+                                 gate_log.load(ref_root))
+            self.assertEqual(gate_log.path(new_root).read_bytes(),
+                             gate_log.path(ref_root).read_bytes())
+
+    def test_append_does_not_use_load(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for i in range(5):
+                gate_log.append(root, 'review', i, {}, {'i': i})
+            with patch.object(gate_log, 'load',
+                              side_effect=AssertionError('full read')):
+                self.assertTrue(gate_log.append(
+                    root, 'review', 5, {}, {'i': 5}))
+            entries = gate_log.load(root)
+            self.assertEqual([e['seq'] for e in entries],
+                             list(range(6)))
+
+    def test_append_reads_only_the_tail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            big = {'blob': 'x' * 2000}
+            for i in range(200):
+                gate_log.append(root, 'review', i, {}, big)
+            size = gate_log.path(root).stat().st_size
+            counter = [0]
+            real_open = Path.open
+
+            def counting_open(self, *args, **kwargs):
+                raw = real_open(self, *args, **kwargs)
+                if self == gate_log.path(root):
+                    return CountingFile(raw, counter)
+                return raw
+
+            with patch.object(Path, 'open', counting_open):
+                self.assertTrue(gate_log.append(
+                    root, 'review', 200, {}, big))
+            self.assertLess(counter[0], size // 4)
+            entries = gate_log.load(root)
+            self.assertEqual(len(entries), 201)
+            self.assertEqual(entries[-1]['seq'], 200)
+
+    def test_partially_written_tail_is_dropped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for i in range(3):
+                gate_log.append(root, 'review', i, {}, {'i': i})
+            with gate_log.path(root).open('ab') as f:
+                f.write(b'{"seq":3,"period":3,"gate":"rev')
+            self.assertTrue(gate_log.append(
+                root, 'review', 3, {}, {'i': 3}))
+            entries = gate_log.load(root)
+            self.assertEqual([e['seq'] for e in entries], [0, 1, 2, 3])
+            self.assertEqual(entries[-1]['payload'], {'i': 3})
+
+    def test_unterminated_last_line_is_finished_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for i in range(2):
+                gate_log.append(root, 'review', i, {}, {'i': i})
+            file = gate_log.path(root)
+            file.write_bytes(file.read_bytes().rstrip(b'\n'))
+            self.assertTrue(gate_log.append(
+                root, 'review', 2, {}, {'i': 2}))
+            entries = gate_log.load(root)
+            self.assertEqual([e['seq'] for e in entries], [0, 1, 2])
+
+    def test_append_into_log_with_only_a_partial_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gate_log.path(root).write_bytes(b'{"seq":0,"per')
+            self.assertTrue(gate_log.append(
+                root, 'review', 0, {}, {'i': 0}))
+            entries = gate_log.load(root)
+            self.assertEqual(len(entries), 1)
+            self.assertEqual(entries[0]['seq'], 0)
 
 
 class CursorTests(unittest.TestCase):
@@ -286,6 +434,36 @@ class DriverTests(unittest.TestCase):
                               'resume'])
             plan = json.loads((dest / 'plan.json').read_text())
             self.assertEqual(plan['target'], 8)
+
+    def test_driver_unconsumed_decisions_are_not_equal(self):
+        # #28: reaching the target with recorded decisions left over
+        # is a partial replay and must not pass as equal.
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / 'src'
+            source.mkdir()
+            extra = dict(self.entries().pop(), gate='review')
+            entries = self.entries() + [extra]
+            for entry in entries:
+                gate_log.append(source, entry['gate'], entry['period'],
+                                entry['context'], entry['payload'])
+            dest = Path(tmp) / 'dst'
+            fake = FakeSession(dest)
+            compared = {'world': {'equal': True}, 'events': {'equal': True},
+                        'equal': True}
+            with patch('gate_replay.fork_from_start',
+                       side_effect=lambda s, d: Path(d).mkdir(parents=True)), \
+                    patch('gate_replay.run.load',
+                          return_value=({'period': 0}, None)), \
+                    patch('gate_replay.gate_session.Session',
+                          return_value=fake), \
+                    patch('gate_replay.selection.active',
+                          return_value=True), \
+                    patch('gate_replay.run_compare.compare',
+                          return_value=compared):
+                result = gate_replay.replay_run(source, dest)
+            self.assertFalse(result['equal'])
+            self.assertFalse(result['complete'])
+            self.assertEqual(result['decisions_unconsumed'], 1)
 
     def test_driver_context_mismatch_raises(self):
         with tempfile.TemporaryDirectory() as tmp:

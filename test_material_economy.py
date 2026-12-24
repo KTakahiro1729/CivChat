@@ -33,6 +33,35 @@ def macro(w,quarters):
 
 
 class MaterialEconomy(unittest.TestCase):
+    def test_baseline_zero_initial_capacity_uses_current_capacity(self):
+        # Pointer 185: with the initial capacity as the scaling base,
+        # a commodity starting at zero could never be produced, even
+        # after equipment investment raised the current capacity.
+        s={'regions':{'r':{'initial_capacity':{'food':0,'fuel':10,'goods':0},
+                           'initial_labor':10}},'shocks':[]}
+        cap={'food':100,'fuel':10,'goods':0}
+        out=mat.baseline(s,'r',cap,10,0)
+        self.assertEqual(out['food'],100)
+        # A positive initial capacity keeps the original formula.
+        self.assertEqual(out['fuel'],10)
+
+    def test_multiple_routes_between_same_regions_add_capacity(self):
+        # Pointer 189 (user decision 2026-12-21): separate routes
+        # between the same pair of regions are separate freight
+        # capacity, so their caps add up.
+        w=engine.init(42,100,'summary');sf_mode.configure(w,False);dem.configure(w);mig.configure(w)
+        t=w['routes'][0]
+        w['routes'].append(dict(t))
+        mat.configure(w)
+        a,b=sorted((mat._region(w,t['a']),mat._region(w,t['b'])))
+        row=[x for x in w[mat.FIELD]['routes'] if x['regions']==[a,b]]
+        self.assertEqual(len(row),1)
+        single=world()
+        row1=[x for x in single[mat.FIELD]['routes'] if x['regions']==[a,b]]
+        self.assertEqual(len(row1),1)
+        for k in mat.COMMODITIES:
+            self.assertEqual(row[0]['capacity'][k],2*row1[0]['capacity'][k])
+
     def test_direct_max_flow_reallocates_early_freight(self):
         s={'routes':[dict(regions=[a,b],capacity={'food':5}) for a,b in [('a','c'),('a','d'),('b','c')]],'closures':[]}
         shipments=mat.match(s,'food',1,dict(a=5,b=5,c=0,d=0),dict(a=0,b=0,c=5,d=5))

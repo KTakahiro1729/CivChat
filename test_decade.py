@@ -1,4 +1,4 @@
-import unittest
+import os,subprocess,sys,tempfile,unittest
 import engine as e,evolution as evo,talent,mining_lab as ml
 class Decade(unittest.TestCase):
  def test_quota_and_pool(self):
@@ -17,4 +17,15 @@ class Decade(unittest.TestCase):
   w['mining_lab']={'tech':{'efficiency':1},'trials':[],'upgrades':[],'spent':{},'training':{}}
   r=ml.summary(w,None);w['mining_lab']['tech']['efficiency']=2
   self.assertEqual(r['tech']['efficiency'],1)
+class DecadeAffectReviewImport(unittest.TestCase):
+ def test_import_runs_nothing(self):
+  # C-20: importing decade_affect_review must not start the run or
+  # create its run directory; that happens only under __main__.
+  repo=os.path.dirname(os.path.abspath(__file__))
+  with tempfile.TemporaryDirectory() as tmp:
+   env=dict(os.environ,PYTHONPATH=repo)
+   out=subprocess.run([sys.executable,'-c','import decade_affect_review;print(decade_affect_review.__name__)'],cwd=tmp,env=env,capture_output=True,text=True)
+   self.assertEqual(out.returncode,0,out.stderr)
+   self.assertEqual(out.stdout.strip(),'decade_affect_review')
+   self.assertFalse(os.path.exists(os.path.join(tmp,'run_affect_decade')))
 if __name__=='__main__':unittest.main()

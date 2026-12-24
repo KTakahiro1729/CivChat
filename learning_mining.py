@@ -88,6 +88,63 @@ def _active(store):
     return hyp_id, (hyp['form'][0], hyp['form'][1])
 
 
+# Index of trial counts keyed by (period, actor), built over
+# mining_lab['trials']. Trials are append-only in every writer
+# (early_mining, mining_lab, future_resources all append rows with the
+# current period and never rewrite or remove earlier rows), so the
+# index is extended with only the rows appended since it was built.
+# The entry holds the list itself plus a digest of the (period,
+# actor) keys of every indexed row; if the list is replaced, shrinks,
+# or any already-indexed row's key has changed in place, the digest
+# no longer matches and the index is rebuilt from the full list, so
+# the counts are always the full-scan counts (review3 G3 #58: the
+# old check -- length plus the identity of the last row -- could not
+# see an in-place edit of an earlier row). One entry only: worlds
+# are processed one at a time, and switching lists rebuilds.
+# Counts for periods earlier than the newest period ever queried
+# are pruned (review3 G3 #59): queries only ever ask for the current
+# season's count, so keeping every past period's counts would hold
+# the whole run's index in memory for a value nobody reads again.
+_trial_index = {}
+
+
+def _trial_keys_digest(trials, upto):
+    return hash(tuple((t.get('period'), t.get('actor'))
+                      for t in trials[:upto]))
+
+
+def _season_trial_count(trials, period, holder):
+    """Number of trials with this period and actor in `trials`.
+
+    Same result as counting over the whole list; see _trial_index."""
+    entry = _trial_index.get('entry')
+    if entry is not None:
+        if entry['trials'] is not trials:
+            entry = None
+        elif len(trials) < entry['built'] or (
+                entry['built']
+                and _trial_keys_digest(trials, entry['built'])
+                != entry['digest']):
+            entry = None
+    if entry is None:
+        entry = {'trials': trials, 'built': 0, 'digest': None,
+                 'counts': {}, 'max_period': None}
+        _trial_index['entry'] = entry
+    counts = entry['counts']
+    for t in trials[entry['built']:]:
+        key = (t.get('period'), t.get('actor'))
+        counts[key] = counts.get(key, 0) + 1
+    entry['built'] = len(trials)
+    entry['digest'] = _trial_keys_digest(trials, len(trials))
+    if period is not None:
+        if entry['max_period'] is None or period > entry['max_period']:
+            entry['max_period'] = period
+        for key in [k for k in counts
+                    if k[0] is not None and k[0] < entry['max_period']]:
+            del counts[key]
+    return counts.get((period, holder), 0)
+
+
 def annotate(w, row, rng):
     """Record the interpretation a trial was made under (L1/L2).
 
@@ -109,8 +166,7 @@ def annotate(w, row, rng):
     store = w.get('beliefs', {}).get(holder)
     active_id, active_form = _active(store)
     lab = w.get('mining_lab', {})
-    n = sum(1 for t in lab.get('trials', [])
-            if t.get('period') == season + 1 and t.get('actor') == holder)
+    n = _season_trial_count(lab.get('trials', []), season + 1, holder)
     key = f"{learning.stream_key(holder, season, 'explore')}:{n}"
     explore = rng(w, key).random() < EPSILON
     if explore or active_form is None:
@@ -162,6 +218,17 @@ def season_end(w, rng, log):
         for row, (o, r) in by_holder[holder]:
             learning.note_outcome(w, store, adapter, o, r, season,
                                   event_id=row.get('original'), weight=1.0)
+    # Dormancy does not wait for trials (C-12): holders with no trial
+    # this season still get the dormancy part of a review, so a
+    # candidate whose holder had a quiet season can still retire.
+    for holder in sorted(w.get('beliefs', {})):
+        if holder in by_holder:
+            continue
+        store = w['beliefs'][holder]
+        if not isinstance(store, dict) or 'hypotheses' not in store:
+            continue
+        transitions.extend(learning.review_domain(
+            w, store, adapter, season, log, dormancy_only=True))
     by_original = {}
     for row in lab.get('trials', []):
         if row.get('original') is not None:

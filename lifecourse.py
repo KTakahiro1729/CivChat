@@ -32,7 +32,11 @@ from the world's own decision records and motion refs; cohorts()
 and cohort_effect() are pure analysis functions over it.
 """
 
+import math
 from collections import Counter
+from statistics import median
+
+import sectors
 
 KINDS = ('occupation', 'residence', 'membership', 'faith')
 
@@ -42,6 +46,10 @@ DEFAULTS = {
     'occupation_annual_prob': 0.01,
     'occupation_change_cost_cents': 500,
     'occupation_min_age': 20,
+    # Annual steps over which receipts move to the median receipts
+    # of people already in the new occupation at the same location.
+    # The first step is taken at the change itself.
+    'occupation_income_adjust_years': 4,
     'reputation_inherit_coef': 0.0,
     'cohort_share_threshold': 2,
 }
@@ -53,6 +61,10 @@ def configure(w, enabled=False, **params):
     unknown = set(params) - set(DEFAULTS)
     if unknown:
         raise ValueError(f'unknown lifecourse params: {sorted(unknown)}')
+    years = params.get('occupation_income_adjust_years')
+    if years is not None and (type(years) is not int or years < 1):
+        raise ValueError(
+            'occupation_income_adjust_years must be a positive int')
     w['lifecourse_enabled'] = enabled
     if params:
         w['lifecourse_params'] = dict(params)
@@ -108,6 +120,112 @@ def transitions_of(w, actor_id, kind=None):
 
 # --- C: the occupation-change path -----------------------------------------
 
+def _valid_receipts(actor):
+    finances = actor.get('finances')
+    if not isinstance(finances, dict):
+        return None
+    value = finances.get('annual_receipts')
+    if type(value) is bool or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value) or value < 0:
+        return None
+    return value
+
+
+def _income_snapshot(w, api):
+    """Location, occupation and receipts at the start of a sweep.
+
+    Every income step in the sweep reads this snapshot, so the
+    result does not depend on the order in which people are
+    processed or on occupation changes made earlier in the sweep.
+    """
+    snapshot = {}
+    for actor_id, actor in w['actors'].items():
+        receipts = _valid_receipts(actor)
+        if (api.live(actor)
+                and actor.get('type') != 'organization'
+                and actor.get('location') is not None
+                and actor.get('occupation')
+                and receipts is not None):
+            snapshot[actor_id] = (actor['location'],
+                                  actor['occupation'], receipts)
+    return snapshot
+
+
+def _peer_receipts_median(snapshot, actor_id, location, occupation):
+    values = [receipts
+              for peer_id, (peer_location, peer_occupation, receipts)
+              in snapshot.items()
+              if peer_id != actor_id
+              and peer_location == location
+              and peer_occupation == occupation]
+    if not values:
+        return None, 0
+    return median(values), len(values)
+
+
+def _adjust_income_once(w, actor_id, snapshot, years_remaining, log,
+                        occupation=None):
+    """Take one annual step towards the peer median receipts.
+
+    The step closes 1/years_remaining of the remaining gap. With a
+    fixed peer median this reaches it in exactly years_remaining
+    steps; the median itself is recomputed from the world at each
+    year boundary. Returns None, leaving the adjustment pending,
+    when there is currently no peer to derive a target from.
+    """
+    actor = w['actors'][actor_id]
+    current = _valid_receipts(actor)
+    if current is None or years_remaining < 1:
+        return None
+    occupation = occupation or actor.get('occupation')
+    target, peer_count = _peer_receipts_median(
+        snapshot, actor_id, actor.get('location'), occupation)
+    if target is None:
+        return None
+    updated = round(current + (target - current) / years_remaining)
+    actor['finances']['annual_receipts'] = updated
+    result = {
+        'actor': actor_id,
+        'occupation': occupation,
+        'previous_receipts': current,
+        'annual_receipts': updated,
+        'target_receipts': target,
+        'peer_count': peer_count,
+        'years_remaining': years_remaining - 1,
+    }
+    log(w, 'occupation_income_adjustment', **result)
+    return result
+
+
+def _advance_income_adjustments(w, snapshot, log, api):
+    """Advance adjustments scheduled by earlier occupation changes."""
+    for actor_id in sorted(w['actors']):
+        actor = w['actors'][actor_id]
+        adjustment = actor.get('occupation_income_adjustment')
+        if not isinstance(adjustment, dict):
+            continue
+        years_remaining = adjustment.get('years_remaining')
+        if (not api.live(actor)
+                or adjustment.get('occupation') != actor.get('occupation')
+                or type(years_remaining) is not int
+                or years_remaining < 1):
+            actor.pop('occupation_income_adjustment', None)
+            continue
+        result = _adjust_income_once(
+            w, actor_id, snapshot, years_remaining, log)
+        if result is None:
+            # No peer in the occupation at the current location:
+            # keep the remaining steps pending rather than inventing
+            # a target or silently abandoning the transition.
+            continue
+        if result['years_remaining']:
+            adjustment['years_remaining'] = result['years_remaining']
+            adjustment['last_adjusted_period'] = w['period'] + 1
+        else:
+            actor.pop('occupation_income_adjustment', None)
+
+
 def occupation_sweep(w, rng, log, api):
     """Year-boundary occupation changes (rare, costly, paid).
 
@@ -117,17 +235,28 @@ def occupation_sweep(w, rng, log, api):
     occupation_change_cost_cents to the background; those who cannot
     pay do not change. Randomness uses the dedicated domain
     'lifecourse-occupation-v1' (rule 3-C).
+
+    Receipts then move in occupation_income_adjust_years annual
+    steps towards the median receipts of the other people in the
+    new occupation at the same location, recomputed at each year
+    boundary. Skills and special activities stay with the person.
     """
     if not enabled(w):
         return []
     if (w['period'] + 1) % 4 != 0:
         return []
     p = params(w)
+    years = p['occupation_income_adjust_years']
+    if type(years) is not int or years < 1:
+        raise ValueError(
+            'occupation_income_adjust_years must be a positive int')
     # The base rng is seeded by key only, so the stream is keyed per
     # period inside the dedicated domain (the codebase convention);
     # a fixed key would redraw the same actors every year.
     r = rng(w, f'lifecourse-occupation-v1:{w["period"] + 1}')
     actors = w['actors']
+    snapshot = _income_snapshot(w, api)
+    _advance_income_adjustments(w, snapshot, log, api)
     out = []
     for k in sorted(actors):
         a = actors[k]
@@ -152,9 +281,43 @@ def occupation_sweep(w, rng, log, api):
             continue
         old = a.get('occupation')
         a['occupation'] = target
+        # Industry is derived from the occupation (sectors.classify,
+        # the same derivation sectors.begin uses at first sight);
+        # leaving the stored value would keep allocation and sector
+        # planning on the old industry after the change (A-03).
+        a['industry'] = sectors.classify(a)
+        # Income follows the new occupation gradually: the target is
+        # the median receipts of the other people in that occupation
+        # at this location, derived from inside the world rather
+        # than from a designer's occupation -> income table. The
+        # first of the annual steps is taken now, from the snapshot
+        # taken before this sweep changed anyone's occupation; the
+        # rest are scheduled on the person. Skills and special
+        # activities stay as they are: they are the person's own
+        # accumulation, and no occupation -> skill table exists to
+        # derive replacements from (A-03; see
+        # docs/decisions/occupation-change-income-skills.md).
+        if _valid_receipts(a) is not None:
+            adjustment = {
+                'occupation': target,
+                'years_remaining': years,
+                'started_period': w['period'] + 1,
+            }
+            result = _adjust_income_once(
+                w, k, snapshot, years, log, occupation=target)
+            if result is not None:
+                adjustment['years_remaining'] = result['years_remaining']
+                adjustment['last_adjusted_period'] = w['period'] + 1
+            if adjustment['years_remaining']:
+                a['occupation_income_adjustment'] = adjustment
+            else:
+                a.pop('occupation_income_adjustment', None)
+        else:
+            a.pop('occupation_income_adjustment', None)
         record_transition(w, k, 'occupation', old, target, cost)
         log(w, 'occupation_change', actor=k, previous=old,
-            occupation=target, cost_cents=cost)
+            occupation=target, cost_cents=cost,
+            income_adjust_years=years)
         out.append({'actor': k, 'from': old, 'to': target})
     return out
 

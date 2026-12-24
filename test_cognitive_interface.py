@@ -127,6 +127,29 @@ class TrustAndBias(unittest.TestCase):
             'profile_distance')
 
 
+class StanceBiasReachesLearning(unittest.TestCase):
+    def test_learning_reads_slot_bias_for_matching_candidate(self):
+        # C-10: the bias installed in the stance registry's
+        # learning_effect slot is read by learning's adoption review
+        # for a candidate matching the institution's stance.
+        import learning
+        w, g = make_world()
+        stances.apply_stance(w, g, {
+            'action': 'adopt', 'type': 'hypothesis',
+            'content': {'hypothesis': 'h', 'form': [0, 1],
+                        'domain_key': 'd'}}, 0.5)
+        store = taught_hyp(w, status='held')
+        ci.trust_sweep(w, fake_rng, FakeLog(), Api())
+        member_store = learning.get_store(w, '02', 'person', fake_rng)
+        hyp = {'form': [0, 1], 'domain_key': 'd'}
+        bias = learning._stance_learning_bias(w, member_store, hyp, 'd')
+        self.assertGreater(bias, 0.0)
+        other = {'form': [1, 0], 'domain_key': 'd'}
+        self.assertEqual(
+            learning._stance_learning_bias(w, member_store, other, 'd'),
+            0.0)
+
+
 class FlagOff(unittest.TestCase):
     def test_inert(self):
         w = e.init(42, 44)

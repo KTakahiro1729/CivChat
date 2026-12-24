@@ -8,6 +8,11 @@ def advance_copy(w,p,years):
     if not w.get('adaptive_version'):adaptive.configure(w,'adaptive')
     cycle.configure(w,'off',require_review=False)
     if not emotions.enabled(w):emotions.initialize(w)
+    # Docstring contract: emergence off. engine.step runs emergence
+    # whenever emergence_version is present (novelty=False does not
+    # stop it), and the copy may carry it from --mechanisms setup
+    # recorded before warm-up, so drop it on the throwaway copy (A-08).
+    w.pop('emergence_version',None)
     for _ in range(years*4):
         p,done=engine.step(w,p,novelty=False)
         if not done:raise ValueError('warm-up stopped at a gate')

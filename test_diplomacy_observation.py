@@ -57,7 +57,7 @@ class Negotiation(unittest.TestCase):
         self.assertEqual(deliveries[0]['realized'],60)
         self.assertEqual(rows[A]['food']['available'],60);self.assertEqual(rows[B]['food']['available'],190)
         self.assertEqual(cap[KEY],0);self.assertEqual(row['treaty']['missed'],1)
-        self.assertEqual((w['money'][buyer],w['money'][seller]),(before[0]-60,before[1]+60))
+        self.assertEqual((w['money'][buyer],w['money'][seller]),(before[0]-6000,before[1]+6000))
         self.assertEqual(sum(w['money'].values()),cash)
         # A reservation cannot manufacture food; no delivery below domestic demand.
         rows[B]['food']['available']=90;cap[KEY]=100
@@ -86,6 +86,64 @@ class Negotiation(unittest.TestCase):
             self.assertEqual(row['pending']['kind'],'settlement')
             w['period']+=1;diplomacy.decide(w,engine,KEY,rel,evidence,politics.transition)
         self.assertEqual(rel['state'],'peace');self.assertIsNone(row['restriction']);self.assertEqual(row['rejections'],0)
+
+class DiplomaticDeliveryMarketReflection(unittest.TestCase):
+    """Review findings 100/101/102/104 (diplomatic part): a diplomatic
+    delivery must reach the seller's and buyer's market balance,
+    exports / imports and price even when the ordinary routes realize
+    exactly as planned (previously the price correction in
+    real_economy.clear only ran when the ordinary realized total
+    differed from the planned total, so a diplomatic delivery was
+    reflected only when some other trade happened to shortfall)."""
+
+    def build(self,ordinary=0,food=250):
+        w=engine.init(42,44,'full');politics.configure(w);diplomacy.configure(w);engine.begin(w)
+        row=w['diplomacy']['issues'][KEY]
+        row['treaty']=dict(id='D1',buyer=A,seller=B,quantity=60,until=w['period']+5,delivered=0,missed=0)
+        for r,m in w['markets'].items():
+            m.update(price=1.,spent=0,household_spent=0,demand=100)
+            for v in m['industries'].values():v['price']=1.;v['output']=0
+        w['markets'][B]['industries']['food']['output']=food
+        # The pre-trade basis and provisional state society.clear
+        # would have recorded: balance 500 in both regions, with the
+        # ordinary planned trade (if any) already applied to it.
+        for m in w['markets'].values():
+            m['balance_pre_trade']=500;m['price_pre_trade']=m['price'];m['balance']=500
+            m['sector_prices_pre_trade']={k:v['price'] for k,v in m['industries'].items()}
+            m['basket_pre_trade']=m.get('basket',1)
+        w['season_trade_flows']=[]
+        if ordinary:
+            w['markets'][B]['balance']-=ordinary;w['markets'][A]['balance']+=ordinary
+            w['season_trade_flows']=[dict(origin=B,destination=A,volume=ordinary)]
+        w['market_history']=[copy.deepcopy(w['markets'])]
+        return w
+
+    def test_delivery_reflected_without_any_other_shortfall(self):
+        w=self.build()
+        rows=real_economy.clear(w,engine)
+        seller,buyer=w['markets'][B],w['markets'][A]
+        self.assertEqual(rows[B]['food']['exports'],60)
+        self.assertEqual(seller['exports'],60);self.assertEqual(buyer['imports'],60)
+        self.assertEqual(seller['balance'],440);self.assertEqual(buyer['balance'],560)
+        import society
+        expected=society.price_sales(dict(seller,price=seller['price_pre_trade']),440)
+        self.assertEqual((seller['sales'],seller['price']),expected)
+        snap=w['market_history'][-1][B]
+        self.assertEqual(snap['balance'],440);self.assertEqual(snap['price'],seller['price'])
+        self.assertEqual(snap['exports'],60)
+
+    def test_delivery_not_double_counted_when_correction_runs(self):
+        # Ordinary planned 100, but only 120 units of food exist and
+        # the diplomatic delivery takes 60 first, so the ordinary
+        # route realizes 60 and the realized-trade correction runs.
+        w=self.build(ordinary=100,food=120)
+        real_economy.clear(w,engine)
+        self.assertEqual(w['season_trade_flows'][0]['realized'],60)
+        # 500 - 60 (ordinary realized) - 60 (diplomatic) on the
+        # seller side; the diplomatic delivery is counted once.
+        self.assertEqual(w['markets'][B]['balance'],380)
+        self.assertEqual(w['markets'][A]['balance'],620)
+
 
 class Observer(unittest.TestCase):
     def test_different_observation_same_history(self):

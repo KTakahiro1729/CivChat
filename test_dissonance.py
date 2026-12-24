@@ -64,6 +64,15 @@ class FixedApi:
         pass
 
 
+class LiveApi(FixedApi):
+    """live() with engine.live semantics: reads the actor record."""
+
+    def live(self, actor):
+        if isinstance(actor, dict):
+            return actor.get('alive', actor.get('active', True))
+        return True
+
+
 def make_world():
     w = e.init(42, 44)
     w['social_dynamics_version'] = 1
@@ -125,6 +134,29 @@ class Detection(unittest.TestCase):
         self.assertGreater(d['err_diff'], 0.0)
         self.assertEqual(d['stake_weight'], 6.0)
         self.assertTrue(d['stake_member'])
+
+    def test_detects_for_member_without_active_hypothesis(self):
+        # A member with no active hypothesis predicts with the real
+        # adapter's baseline form ('direct', [0, 1] for future_mining),
+        # not with the stance's form. When the member's calibration
+        # statistics support the baseline form and the stance form
+        # ([1, -1], the lattice's 'complement') predicts worse on
+        # that same evidence, detection stands.
+        w, g = make_world()
+        adopt(w, g, FixedApi())
+        store = learning.get_store(w, '02', 'person', fake_rng)
+        key = learning.dkey(DOMAIN)
+        self.assertNotIn(key, store['active'])
+        stats = learning.new_stats(w['period'])
+        for i in range(6):
+            learning.stats_add(stats, 2.0, 2.0, 1.0, w['period'], 8,
+                               event_id=f'ev-{i}')
+        store['calib'][key] = stats
+        d = dis.detect(w, g, 'a', store, '02')
+        self.assertIsNotNone(d)
+        self.assertIsNone(d['belief_ref']['hyp_id'])
+        self.assertEqual(d['err_member'], 0.0)
+        self.assertGreater(d['err_stance'], 0.0)
 
     def test_no_dissonance_when_forms_agree(self):
         w, g = make_world()
@@ -190,6 +222,49 @@ class Lifecycle(unittest.TestCase):
         g['members'] = ['01', '03']
         _, closed = dis.sweep(w, fake_rng, FakeLog(), api)
         self.assertEqual([c['resolution'] for c in closed], ['exit'])
+
+    def test_dissolved_institution_close(self):
+        # governance.close leaves a dissolved institution and its
+        # members in the world; its open dissonances must still
+        # close (as 'review', like a vanished institution's).
+        w, g = make_world()
+        api = FixedApi()
+        adopt(w, g, api)
+        member_store(w)
+        dis.sweep(w, fake_rng, FakeLog(), api)
+        g['status'] = 'dissolved'
+        _, closed = dis.sweep(w, fake_rng, FakeLog(), api)
+        self.assertEqual([c['resolution'] for c in closed], ['review'])
+        self.assertEqual(dis.open_dissonances(w), [])
+        self.assertEqual(dis.resolution_breakdown(w)['review'], 1)
+
+    def test_death_close_is_not_exit(self):
+        w, g = make_world()
+        api = LiveApi()
+        adopt(w, g, api)
+        member_store(w)
+        dis.sweep(w, fake_rng, FakeLog(), api)
+        g['members'] = ['01', '03']
+        w['actors']['02']['alive'] = False
+        _, closed = dis.sweep(w, fake_rng, FakeLog(), api)
+        self.assertEqual([c['resolution'] for c in closed], ['death'])
+        self.assertEqual(dis.resolution_breakdown(w)['death'], 1)
+        self.assertEqual(dis.resolution_breakdown(w)['exit'], 0)
+
+    def test_half_life_counts_only_detected_periods(self):
+        # Detected in one period, closed in the next: the lifetime
+        # is 1 period, not 2 -- the closing period is one where
+        # detection was already absent.
+        w, g = make_world()
+        api = FixedApi()
+        adopt(w, g, api)
+        store = member_store(w)
+        dis.sweep(w, fake_rng, FakeLog(), api)
+        w['period'] += 1
+        store['hypotheses']['h1']['form'] = [1, -1]
+        _, closed = dis.sweep(w, fake_rng, FakeLog(), api)
+        self.assertEqual(len(closed), 1)
+        self.assertEqual(dis.half_life(w), 1)
 
     def test_connections_recorded(self):
         w, _g = make_world()

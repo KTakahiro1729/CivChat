@@ -164,10 +164,32 @@ def from_choice_row(row):
     return validate(entry)
 
 
-def project_existing(w):
-    """All standard-form traces derivable from records already in w."""
+def project_existing(w, root=None):
+    """All standard-form traces derivable from records already in w.
+
+    Life-choice events come from the event journal when a run root
+    is given (E-10): w['events'] is only the recent window, so
+    projecting from it alone silently drops older choices.  Without
+    a root the window is all that is available; callers that need to
+    know can use project_existing_with_coverage().
+    """
+    rows, _coverage = project_existing_with_coverage(w, root=root)
+    return rows
+
+
+def project_existing_with_coverage(w, root=None):
+    """(rows, coverage) -- coverage states where the life-choice
+    events came from and whether that source is complete."""
+    if root is not None:
+        import event_journal
+        events = event_journal.query(root, limit=10 ** 9)['events']
+        coverage = {'events_source': 'journal', 'events_complete': True}
+    else:
+        events = w.get('events', [])
+        coverage = {'events_source': 'window',
+                    'events_complete': False}
     out = []
-    for event in w.get('events', []):
+    for event in events:
         if event.get('kind') == 'life_choice':
             entry = from_life_choice(event)
             if entry is not None:
@@ -184,7 +206,7 @@ def project_existing(w):
         entry = from_choice_row(row)
         if entry is not None:
             out.append(entry)
-    return out
+    return out, coverage
 
 
 # --- Readers -------------------------------------------------------------
@@ -209,9 +231,9 @@ def for_subject(w, kind, subject_id):
             and entry['subject'].get('id') == subject_id]
 
 
-def collect(w, actor=None, period=None, site=None):
+def collect(w, actor=None, period=None, site=None, root=None):
     """Recorded traces plus projections, filtered and time-ordered."""
-    rows = traces(w, period=period) + project_existing(w)
+    rows = traces(w, period=period) + project_existing(w, root=root)
     if period is not None:
         rows = [entry for entry in rows if entry['period'] == period]
     if actor is not None:

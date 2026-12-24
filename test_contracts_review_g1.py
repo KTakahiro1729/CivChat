@@ -15,9 +15,11 @@ Regression tests for the collated review, package 3, items #1, #5,
   pre-existing contracts unrecorded, so their settlement or
   assignment raised ValueError in the record layer.
 
-Item #2 (the labour subject's `action` is validated but never
-executed) is a design fork and is deliberately not covered here;
-see the PR description.
+Item #2 (the labour subject's `action` was validated but never
+executed) was resolved separately by decision (B): the field
+itself was removed, so labour subjects are now {hours} only
+(labor-action-removal-2026-12-21). The labour fixtures below use
+the new shape.
 """
 import unittest
 
@@ -166,7 +168,7 @@ class DeadCreditorTests(G1TestCase):
         e.relation(w, '02', '01')['trust'] = .8
         self.assertTrue(contracts.cash_loan(
             w, e, '01', '02', 300, 1, denomination='labor',
-            subject={'hours': 5, 'action': 'repair'}))
+            subject={'hours': 5}))
         w['actors']['01']['alive'] = False
         w['actors']['02']['hours'] = 10
         w['period'] = 1
@@ -174,7 +176,7 @@ class DeadCreditorTests(G1TestCase):
         self.assertEqual(w['contracts']['C1']['status'], 'paid')
         self.assertEqual(w['actors']['02']['hours'], 5)
         self.assertEqual(self.settlement_legs(w, 'C1'), [
-            {'from': '02', 'to': e.BG,
+            {'from': '02', 'to': None,
              'item': {'type': 'time', 'hours': 5}}])
 
 
@@ -191,7 +193,7 @@ class AltSettlementCentsTests(G1TestCase):
         e.relation(w, '02', '01')['trust'] = .8
         self.assertTrue(contracts.cash_loan(
             w, e, '01', '02', 300, 1, denomination='labor',
-            subject={'hours': 5, 'action': 'repair'}))
+            subject={'hours': 5}))
         w['actors']['02']['hours'] = 10
         w['period'] = 1
         contracts.settle(w, e)

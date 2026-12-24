@@ -15,7 +15,16 @@ non-exclusive (the institution's own dues and settlements), and
 several media can coexist.
 
 Use: settle() moves the object designated for 'settle' through the
-substrate's inventory transfer. With no designation, after a
+substrate's inventory transfer. The run-path caller is dues
+collection (institutions.run, new review B-10): a designation row
+for 'settle' may carry 'dues_units', the number of units of the
+designated object one season's dues cost in that institution, as
+decided by the institution itself inside the stance. The designer
+fixes no exchange rate; each institution's rate is its own stance
+content and several rates can coexist. A member short of stock
+pays the ordinary cash dues instead. A designation without
+'dues_units' designates the object but leaves dues in cash.
+The transfer itself goes through the substrate's inventory transfer. With no designation, after a
 repeal, or with insufficient stock it moves nothing and returns
 False, so the caller falls back to the ordinary cash path -- the
 substrate never requires a medium (sections 4.2 / 4.5: designation
@@ -32,7 +41,11 @@ keeps the learning base's sufficient-statistics shape without
 riding its hypothesis domains (recorded in the N5 declaration).
 """
 
+import math
+
 import stances
+import econ_base
+import axiom_records
 
 FUNCTIONS = ('receive', 'unit', 'settle')
 
@@ -53,6 +66,19 @@ def _validate_medium(content):
             return False
         if any(f not in FUNCTIONS for f in functions):
             return False
+        if 'dues_units' in row:
+            # The dues rate is part of the settlement designation:
+            # it states how many units of this object discharge one
+            # season's dues. Without 'settle' it would price an
+            # obligation the object is not designated to settle.
+            if 'settle' not in functions:
+                return False
+            units = row['dues_units']
+            if isinstance(units, bool) \
+                    or not isinstance(units, (int, float)):
+                return False
+            if not math.isfinite(units) or units <= 0:
+                return False
     return True
 
 
@@ -84,6 +110,23 @@ def current_medium(w, g, function):
     return None
 
 
+def dues_terms(w, g):
+    """(object, units) when this institution's medium stance states
+    that one season's dues are discharged by `units` of the object
+    designated for 'settle', else None. The rate is the
+    institution's own stance content; nothing here converts cash
+    dues into units."""
+    if not enabled(w):
+        return None
+    current = stances.current_stance(w, g, 'medium')
+    if current is None:
+        return None
+    for row in current['content']['designations']:
+        if 'settle' in row['functions'] and 'dues_units' in row:
+            return row['object'], row['dues_units']
+    return None
+
+
 def settle(w, api, frm, to, g, units):
     """Settle `units` of the institution's designated settlement
     object from `frm` to `to`. Returns False (moving nothing) when
@@ -98,6 +141,17 @@ def settle(w, api, frm, to, g, units):
     """
     if not enabled(w) or not stances.enabled(w):
         return False
+    # A settlement quantity must be a positive amount (review
+    # finding 138): with a negative quantity the stock checks below
+    # pass trivially and the two updates run in reverse, taking stock
+    # from the recipient and giving it to the payer (and the
+    # recipient's stock can go negative). Zero settles nothing, so it
+    # is not a settlement either. Non-numeric quantities are refused
+    # the same way, before anything moves.
+    if isinstance(units, bool) or not isinstance(units, (int, float)):
+        return False
+    if not math.isfinite(units) or units <= 0:
+        return False
     oid = current_medium(w, g, 'settle')
     if oid is None:
         return False
@@ -108,21 +162,40 @@ def settle(w, api, frm, to, g, units):
     # same units and writing both double-counts (background_terms
     # .deliver, econ_base.transfer_inventory).
     account = g['account']
+    # Resolve both ends before anything moves (finding 139): a
+    # missing recipient used to raise after the payer's stock had
+    # already been deducted, leaving the payer short with no
+    # restoration. A settlement to or from a missing actor moves
+    # nothing and returns False, like insufficient stock.
+    if frm != account and frm not in w['actors']:
+        return False
+    if to != account and to not in w['actors']:
+        return False
     if frm == account:
         if g.get('medium_stock', {}).get(oid, 0) < units:
             return False
     elif w['actors'][frm].get('inventory', {}).get(oid, 0) < units:
         return False
+    if frm != account and to != account:
+        # Actor to actor: the shared inventory entrance. The
+        # institution's own medium_stock is the one home that
+        # entrance cannot name, so those two legs stay here; both
+        # homes are counted by econ_base.holdings/audit_objects.
+        return econ_base.transfer_inventory(w, frm, to, oid, units)
     if frm == account:
         g['medium_stock'][oid] -= units
     else:
         w['actors'][frm]['inventory'][oid] -= units
+        axiom_records.record_holding(
+            w, oid, 'inventory', frm, -units, 'other')
     if to == account:
         stock = g.setdefault('medium_stock', {})
         stock[oid] = stock.get(oid, 0) + units
     else:
         inv = w['actors'][to].setdefault('inventory', {})
         inv[oid] = inv.get(oid, 0) + units
+        axiom_records.record_holding(
+            w, oid, 'inventory', to, units, 'other')
     return True
 
 

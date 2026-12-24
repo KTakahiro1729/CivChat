@@ -146,6 +146,118 @@ class StancesInstrument(unittest.TestCase):
         gov.vote(w, api, 'a', g)
         self.assertEqual(dict(gov.settings(g)), before)
 
+    def test_adopted_version_is_immutable_through_references(self):
+        # U-25: neither the caller's value, the shared default scope,
+        # nor the read accessor's result may rewrite an adopted
+        # version.
+        w, g = make_world()
+        value = dict(action='adopt', type='hypothesis',
+                     content={'hypothesis': 'h', 'form': [1, -1]})
+        stances.apply_stance(w, g, value, 0.5)
+        value['content']['form'][0] = 99
+        stances.DEFAULT_SCOPE['kind'] = 'everyone'
+        try:
+            current = stances.current_stance(w, g, 'hypothesis')
+            self.assertEqual(current['content']['form'], [1, -1])
+            self.assertEqual(current['scope'], {'kind': 'members'})
+            current['content']['form'][0] = 7
+            current['scope']['kind'] = 'everyone'
+            again = stances.current_stance(w, g, 'hypothesis')
+            self.assertEqual(again['content']['form'], [1, -1])
+            self.assertEqual(again['scope'], {'kind': 'members'})
+        finally:
+            stances.DEFAULT_SCOPE['kind'] = 'members'
+
+    def test_read_creates_no_state(self):
+        # U-26: reading an institution without stances writes
+        # nothing.
+        w, g = make_world()
+        self.assertNotIn('stances', g)
+        self.assertIsNone(stances.current_stance(w, g, 'hypothesis'))
+        self.assertNotIn('stances', g)
+
+    def test_apply_stance_enforces_validation(self):
+        # U-27: the registration entry itself rejects values a
+        # motion could not have carried.
+        w, g = make_world()
+        with self.assertRaises(ValueError):
+            stances.apply_stance(w, g, dict(
+                action='adopt', type='hypothesis', content={}), 0.5)
+        with self.assertRaises(ValueError):
+            stances.apply_stance(w, g, dict(
+                action='adopt', type='unknown-type',
+                content={'hypothesis': 'x'}), 0.5)
+        self.assertNotIn('stances', g)
+
+    def test_type_requires_condition_gates_validation(self):
+        # U-28: a type may declare its own enablement condition;
+        # while it does not hold, the type's motions do not validate.
+        stances.register_type(
+            'test-gated', validate=lambda c: isinstance(c, dict),
+            requires=lambda w: w.get('test_gate_version', 0) >= 1)
+        try:
+            w, g = make_world()
+            value = dict(action='adopt', type='test-gated', content={})
+            self.assertFalse(stances.validate_value(w, g, value))
+            w['test_gate_version'] = 1
+            self.assertTrue(stances.validate_value(w, g, value))
+        finally:
+            del stances.CONTENT_TYPES['test-gated']
+
+
+class BeliefVoteNeutral(unittest.TestCase):
+    """C-04: a store holding beliefs only in other domains votes at
+    the neutral score (solidarity term included), for both adopt
+    and repeal -- not at a fixed repeal-leaning value."""
+
+    def _world_with_other_domain_belief(self):
+        w, g = make_world()
+        w['beliefs'] = {'01': {
+            'active': {'other_domain': 'h1'},
+            'hypotheses': {'h1': {'domain_key': 'other_domain',
+                                  'form': [1, 0], 'status': 'active'}}}}
+        return w, g
+
+    def test_adopt_is_neutral(self):
+        w, g = self._world_with_other_domain_belief()
+        value = dict(action='adopt', type='hypothesis',
+                     content={'hypothesis': 'h', 'form': [1, -1],
+                              'domain_key': 'target_domain'})
+        # Neutral adopt 0.55 plus solidarity (1.0 - 0.5) * 0.2.
+        self.assertAlmostEqual(
+            stances.vote_score(w, g, '01', {'solidarity': 1.0}, value),
+            0.65)
+        self.assertAlmostEqual(
+            stances.vote_score(w, g, '01', {'solidarity': 0.5}, value),
+            0.55)
+
+    def test_repeal_is_neutral(self):
+        w, g = self._world_with_other_domain_belief()
+        stances.apply_stance(w, g, dict(
+            action='adopt', type='hypothesis',
+            content={'hypothesis': 'h', 'form': [1, -1],
+                     'domain_key': 'target_domain'}), 0.5)
+        # Neutral repeal 0.45 plus solidarity (1.0 - 0.5) * 0.2.
+        self.assertAlmostEqual(
+            stances.vote_score(w, g, '01', {'solidarity': 1.0}, REPEAL),
+            0.55)
+        self.assertAlmostEqual(
+            stances.vote_score(w, g, '01', {'solidarity': 0.5}, REPEAL),
+            0.45)
+
+    def test_same_domain_belief_still_decides(self):
+        w, g = self._world_with_other_domain_belief()
+        w['beliefs']['01']['active']['target_domain'] = 'h2'
+        w['beliefs']['01']['hypotheses']['h2'] = {
+            'domain_key': 'target_domain', 'form': [1, -1],
+            'status': 'active'}
+        value = dict(action='adopt', type='hypothesis',
+                     content={'hypothesis': 'h', 'form': [1, -1],
+                              'domain_key': 'target_domain'})
+        self.assertEqual(
+            stances.vote_score(w, g, '01', {'solidarity': 1.0}, value),
+            0.85)
+
 
 if __name__ == '__main__':
     unittest.main()

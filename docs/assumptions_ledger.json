@@ -682,7 +682,7 @@
    "mutability": [
     "E"
    ],
-   "mutability_note": "E: --background-terms（year zero・--experimental・--econ-base 必須）で有効化し、対価条件は世界キー background_terms に記録される。未指定の世界ではキーが無く、挙動は従来（B0）と同一",
+   "mutability_note": "E: --background-terms（year zero・--experimental）で有効化し、対価条件は世界キー background_terms に記録される。未指定の世界ではキーが無く、挙動は従来（B0）と同一（--econ-base は案A卒業で無条件化され前提でなくなった、2026-12-20）",
    "anchors": [
     {
      "file": "background_terms.py",
@@ -701,7 +701,7 @@
      "symbol": "purchase"
     },
     {
-     "file": "cli_commands/advance.py",
+     "file": "flag_declarations.py",
      "symbol": "--background-terms"
     },
     {
@@ -1150,13 +1150,13 @@
   },
   {
    "id": 50,
-   "statement": "職業は割当のみではなく変更経路を持つ。年の境界で、年齢20以上の成人が、所在地に存在する他の職業へ世界パラメータの確率で変更でき、費用は背景へ実際に支払う（払えない場合は変更しない）。乱数は専用ドメイン lifecourse-occupation-v1 を使う",
+   "statement": "職業は割当のみではなく変更経路を持つ。年の境界で、年齢20以上の成人が、所在地に存在する他の職業へ世界パラメータの確率で変更でき、費用は背景へ実際に支払う（払えない場合は変更しない）。乱数は専用ドメイン lifecourse-occupation-v1 を使う。変更後の所得は、同じ地点で新しい職業に就いている他の人たちの所得の中央値へ、変更時を初回とする年単位の段（既定4段）で寄る。中央値は年の境界ごとに世界の内側から計算し直す。特技は個人の蓄積として残る",
    "category": "主体モデル",
-   "source_category": "設計（P8で追加）",
+   "source_category": "設計（P8で追加、A-03で所得の扱いを決定）",
    "mutability": [
     "E"
    ],
-   "mutability_note": "E: 確率（年1%）・費用（500 cents）・適格年齢（20）は世界パラメータであり実験条件で変えられる。変更率の受け入れ範囲（年0.1%〜2.0%）は事前登録済み",
+   "mutability_note": "E: 確率（年1%）・費用（500 cents）・適格年齢（20）・所得を寄せる年単位の段数（既定4）は世界パラメータであり実験条件で変えられる。変更率の受け入れ範囲（年0.1%〜2.0%）は事前登録済み。所得の目標そのものは設計者の表ではなく、その時点の同じ地点・同じ職業の人たちの中央値である",
    "anchors": [
     {
      "file": "lifecourse.py",
@@ -1165,9 +1165,13 @@
     {
      "file": "lifecourse.py",
      "symbol": "lifecourse-occupation-v1"
+    },
+    {
+     "file": "lifecourse.py",
+     "symbol": "_advance_income_adjustments"
     }
    ],
-   "audit_ref": "P8 着手宣言とその追記（2026-12-19、実装計画 §4）"
+   "audit_ref": "P8 着手宣言とその追記（2026-12-19、実装計画 §4）、A-03 の判断（2026-12-22、docs/decisions/occupation-change-income-skills.md）"
   },
   {
    "id": 51,
@@ -1360,7 +1364,7 @@
   },
   {
    "id": 60,
-   "statement": "情動形質の伝播バイアスの重みは、送り手の commitment（機関所属数）と経験回数（伝播に使われた回数）のみに置かれ、それ以外の属性（富・地位・人気）は入らない",
+   "statement": "情動形質の伝播バイアスの重みは、送り手の commitment（機関所属数）と経験回数（形質が変わったかどうかによらず、伝達を試みた回数）のみに置かれ、それ以外の属性（富・地位・人気）は入らない。stats の transmissions も同じく試行回数であり、実際に形質が変わった回数ではない",
    "category": "主体モデル",
    "source_category": "設計（P9で追加）",
    "mutability": [
@@ -1955,6 +1959,218 @@
     }
    ],
    "audit_ref": "CivChat 大規模レビュー照合（2026-12-20）包3 #1・#5・#8、review2 第1群の修正"
-  }
+  },
+  {
+   "id": 86,
+   "statement": "実行ガス（N13）の記録は賦課と実支払を分ける：予算の time_charged は賦課額の累積、time_spent は begin() が実際に引き落とした額の累積であり、引き落としの実績は applied_log に残る。アーカイブ消費は時間と同じく影響度に比例し（対象は版の追加と遷移）、容量（モジュールの archive_capacity、無ければ世界の history_archive_capacity）を超える分は archive_overflow として別に記録され使用済みには入らない。繰越債務の徴収順は制度ID・構成員IDのソート順という明示された優先順位（DEFICIT_PRIORITY）であり、引き落としは残高1時間以上の主体からのみ行い hours を負にしない。op_cap で打ち切る場合、課金される操作数は種類別に比例配分した charged_counts で統一する",
+   "category": "実行系",
+   "source_category": "設計（大規模レビュー照合 2026-12-20 の修復で追加）",
+   "mutability": [
+    "C"
+   ],
+   "mutability_note": "C: 大規模レビュー照合（2026-12-20）包4 U-46（残り）・U-47・U-48・U-49・U-50・U-51 の修復として確定",
+   "anchors": [
+    {
+     "file": "execution_gas.py",
+     "symbol": "ARCHIVE_KINDS"
+    },
+    {
+     "file": "execution_gas.py",
+     "symbol": "DEFICIT_PRIORITY"
+    },
+    {
+     "file": "execution_gas.py",
+     "symbol": "raw_archive"
+    },
+    {
+     "file": "execution_gas.py",
+     "symbol": "archive_charged"
+    },
+    {
+     "file": "execution_gas.py",
+     "symbol": "archive_overflow"
+    },
+    {
+     "file": "execution_gas.py",
+     "symbol": "applied_log"
+    },
+    {
+     "file": "execution_gas.py",
+     "symbol": "time_charged"
+    }
+   ],
+   "audit_ref": "CivChat_大規模レビュー照合_2026-12-20.md 包4 G節（U-46〜U-51）"
+  },
+  {
+   "id": 87,
+   "statement": "金額の単位換算と準備金係数は money_units.py に集約する。年額（通貨単位）から1期間（四半期）のセント額への換算は QUARTERLY_CENTS_PER_ANNUAL_UNIT=25（100セント÷4期間）で、quarterly_cents は丸めない。任意支出の前に残す準備金は1期間の支出の EXPENSE_RESERVE_FRACTION=.25、採掘作業で運転資金を守る準備金は MINING_RESERVE_FRACTION=.8（旧 *20）で、expense_reserve_cents が丸める。1期間の請求額は支出の DUE_FRACTION_OF_QUARTERLY_EXPENSES=.92（旧 engine.begin の *.92）。いずれも従来の名前のない数値と同値で、集約による数値変更は無い（新レビュー B-20）",
+   "category": "社会状態",
+   "mutability": [
+    "C"
+   ],
+   "mutability_note": "C: 換算係数は単位の定義、準備金と請求の割合は設計前提であり、実験条件では変えない",
+   "source_category": "設計（新レビュー110件 B-20 の修正として集約）",
+   "anchors": [
+    {
+     "file": "money_units.py",
+     "symbol": "QUARTERLY_CENTS_PER_ANNUAL_UNIT"
+    },
+    {
+     "file": "money_units.py",
+     "symbol": "EXPENSE_RESERVE_FRACTION"
+    },
+    {
+     "file": "money_units.py",
+     "symbol": "MINING_RESERVE_FRACTION"
+    },
+    {
+     "file": "money_units.py",
+     "symbol": "DUE_FRACTION_OF_QUARTERLY_EXPENSES"
+    },
+    {
+     "file": "money_units.py",
+     "symbol": "quarterly_cents"
+    },
+    {
+     "file": "money_units.py",
+     "symbol": "expense_reserve_cents"
+    }
+   ],
+   "audit_ref": "CivChat_新レビュー110件_照合_2026-12-21.md B-20"
+  },
+  {
+   "id": 88,
+   "statement": "食料供給不足（sectors.shortfall）の基準値は、地域ごとに最初の年末更新時点の衝撃なし供給（供給係数を掛ける前の値）を sectors.update が w['food_supply_ref'] へ記録したものである。shortfall は読み取りのみで基準値を書かない。基準値が未記録、または正の数でない場合は名目供給 NOMINAL_FOOD_SUPPLY=1.（産出が能力と一致し供給係数が無いときの供給値）を基準とする。第1年中に始まる供給衝撃が自分自身を基準として不足0になることは無い（新レビュー B-14）。food_pressure の無い旧世界では基準値を記録せず、出生・死亡への影響も無い",
+   "category": "社会状態",
+   "mutability": [
+    "C"
+   ],
+   "mutability_note": "C: 基準値の記録方法は不足の定義であり、実験条件では変えない。記録された基準値そのものは世界ごとに決まる",
+   "source_category": "設計（新レビュー110件 B-14 の修正として変更）",
+   "anchors": [
+    {
+     "file": "sectors.py",
+     "symbol": "NOMINAL_FOOD_SUPPLY"
+    },
+    {
+     "file": "sectors.py",
+     "symbol": "shortfall"
+    },
+    {
+     "file": "sectors.py",
+     "symbol": "food_supply_ref"
+    }
+   ],
+   "audit_ref": "CivChat_新レビュー110件_照合_2026-12-21.md B-14"
+  },
+  {
+   "id": 89,
+   "statement": "制度の会費を指定媒体で払う換算（1季の会費が指定物の何単位か）は、設計者が固定せず、媒体を指定する立場（ADOPT_STANCE の content type 'medium'）の指定行に dues_units として制度自身が決める。在庫が足りない成員は従来どおり現金で払い、現金の生活費留保の判定は現金払いの経路にだけ効く。dues_units の無い指定では会費は現金のままである。媒体で払った成員の貢献記録は、免れた現金会費の額で数える（投票の重みは現金払いと同じ）。給付は現金のままである（新レビュー B-10、2026-12-22 の判断で観測可能性を優先）",
+   "category": "社会状態",
+   "mutability": [
+    "C"
+   ],
+   "mutability_note": "C: 換算率の出どころは世界の内側の制度の決定であり、設計側の定数にはしない。dues_units の値そのものは制度ごとに決まる",
+   "source_category": "設計（新レビュー110件 B-10 の配線として追加）",
+   "anchors": [
+    {
+     "file": "media.py",
+     "symbol": "dues_terms"
+    },
+    {
+     "file": "media.py",
+     "symbol": "_validate_medium"
+    },
+    {
+     "file": "institutions.py",
+     "symbol": "dues_terms"
+    }
+   ],
+   "audit_ref": "CivChat_B-10_媒体と価格の決済配線_設計判断_2026-12-22.md"
+  },
+  {
+   "id": 90,
+   "statement": "労働決済で部門を指定した場合（subject {hours, sector}。sector は部門5区分 fuel／transport／food／goods／services のどれかで、省略時は従来どおり時間の消費だけで決済が成立する）、決済の処理の中で即時に、債務者の時間の消費に加えて債権者の市場の指定部門の産出へ加算する。時間から産出への換算は設計者が固定せず、債務者自身の所得率（年間の受取額を年間の持ち時間で割ったもの）から導く。得は債権者に直接ではなく市場経由で薄まる（部門の産出は価格形成の材料であり、効き方は sectors.update 経由で間接的）。決済イベントに指定された sector と実際に加算した量（output_added）の両方を残し、sector を指定した労働決済が成立して加算量が記録されていることを「労働サービスが提供された」と読める条件とする（設計単位「労働決済で指定された行為を実行可能にする」、2026-12-22 の設計検討）",
+   "category": "社会状態",
+   "mutability": [
+    "C"
+   ],
+   "mutability_note": "C: 換算は債務者自身の所得率から導き、設計側の固定の換算率にはしない。部門の語彙そのものは世界の区分である",
+   "source_category": "設計（労働決済の行為の設計単位として追加）",
+   "anchors": [
+    {
+     "file": "contracts.py",
+     "symbol": "_labor_output"
+    },
+    {
+     "file": "contracts.py",
+     "symbol": "_settle_alt"
+    },
+    {
+     "file": "sectors.py",
+     "symbol": "add_output"
+    }
+   ],
+   "audit_ref": "CivChat_労働決済の行為_設計の検討_着手_2026-12-22.md"
+  },
+  {
+   "id": 91,
+   "statement": "部門を指定した労働決済では、受け手が背景部門（債権者が死亡し相続人もいない場合）のとき決済は不成立（defaulted）になる。効果の行き先である債権者の市場が無いためであり、時間は消費されない。部門を省略した労働決済は従来どおり、受け手が背景部門でも時間の消費だけで成立する（設計単位「労働決済で指定された行為を実行可能にする」、2026-12-22 の設計検討）",
+   "category": "社会状態",
+   "mutability": [
+    "C"
+   ],
+   "mutability_note": "C: 決済の成立条件はコードで固定する。部門を省略した形の従来の成立条件は変えない",
+   "source_category": "設計（労働決済の行為の設計単位として追加）",
+   "anchors": [
+    {
+     "file": "contracts.py",
+     "symbol": "_settle_alt"
+    }
+   ],
+   "audit_ref": "CivChat_労働決済の行為_設計の検討_着手_2026-12-22.md"
+  },
+  {
+   "id": 92,
+   "statement": "媒体スタンスの採用候補は、制度に現行の媒体スタンスが無く、成員の過半かつ2名以上が同じ物を在庫に1単位以上持つときに、stance_proposalsが発案する。指定物は成員の保有から決まり、設計者は候補を列挙しない。指定はreceive・unit・settleの3機能に及び、会費の率はdues_units=1（指定物1単位で1期分の会費）の固定の既定値として動議の内容に置かれ、採用は制度の投票で決まる。在庫が足りない成員は従来どおり現金で会費を払う。候補は--mediaが有効な世界でのみ作られ、優先順位は仮説＞媒体＞ツールである",
+   "category": "社会状態",
+   "source_category": "設計（仮説・媒体スタンス発案経路の修正、2026-12-24 着手宣言）",
+   "mutability": [
+    "C"
+   ],
+   "mutability_note": "C: 実験変数フラグ --stance-proposals と --media（種別 (i)）の内側でのみ働く固定定数。値を変える場合は本台帳の改訂として扱う",
+   "anchors": [
+    {
+     "file": "stance_proposals.py",
+     "symbol": "MEDIUM_DUES_UNITS"
+    }
+   ],
+   "audit_ref": "CivChat_仮説・媒体スタンス発案経路の修正_着手宣言_2026-12-24.md"
+  },
+ {
+  "id": 93,
+  "statement": "Q6 #4接続（--rule-outcome-feedback、既定では無効）の固定定数。causal_outcomeの結果はactorのみの経験欄へ形成され、memoriesへはactivity='causal_rule'、rewardはachievedが真なら0.75・偽なら0.25で入り直近15件に切り詰められる。感情評価はinnovation_attemptと同じ率0.12で観測し、候補の組はachievedが真ならGOOD・偽ならBADである。創発の証拠では直近の結果が偽の場合にvectorのcautionの下限0.4（arrearsの場合の流用）を置き、opportunitiesの発生率には足さない。形成は季節末であり、同じ期の判断には届かず次の期から読まれる",
+  "category": "主体モデル",
+  "source_category": "設計（Q6 #4実装、2026-12-24着手宣言）",
+  "mutability": [
+   "C"
+  ],
+  "mutability_note": "C: 実験変数フラグ --rule-outcome-feedback（種別 i/ii）の内側でのみ働く固定定数。0.12と0.4は既存の値の流用、0.75と0.25は新規の置き方。値を変える場合は本台帳の改訂として扱う",
+  "anchors": [
+   {
+    "file": "rule_experience.py",
+    "symbol": "REWARD_ACHIEVED"
+   },
+   {
+    "file": "emotions.py",
+    "symbol": "causal_outcome"
+   },
+   {
+    "file": "emergence.py",
+    "symbol": "rule_outcome"
+   }
+  ],
+  "audit_ref": "CivChat_Q6-4実装_着手宣言_2026-12-24.md"
+ }
  ]
 }
