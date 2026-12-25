@@ -1083,13 +1083,14 @@
   },
   {
    "id": 47,
-   "statement": "公式仮説の見直しは、制度ストアの驚き（構成員からの報告で蓄積する予測誤差）が学習基盤の見直し閾値を超えた場合に、改廃動議を提案するところまでを仕組みとし、採否は投票が決める。同じ版への発議の間隔は4期とする",
+   "statement": "公式仮説の見直しは、制度ストアの驚き（構成員からの報告で蓄積する予測誤差）が学習基盤の見直し閾値を超えた場合に、改廃動議を提案するところまでを仕組みとし、採否は投票が決める。同じ版への発議の間隔（review_cooldown、初期値4期）は世界の慣行として世界全体で1組、w['official_hypothesis_conventions'] に置かれ、初期値は従来の定数 REVIEW_COOLDOWN の値のまま、値の履歴は quasi_parameter_history に official_hypothesis_conventions として記録される（2026-12-25、N-6第2〜第4単位と同じ最小の形）。値を世界の内側の手続きで変える形はまだ無く、状態の値が変わらない限り振る舞いは従来どおりである",
    "category": "社会状態",
    "source_category": "設計（P6bで追加）",
    "mutability": [
+    "W",
     "C"
    ],
-   "mutability_note": "C: 再設計 論点1（新規のトリガーは条件の検出と発議の機会の提供までに限る）の適用。機構の有効化自体は --stances と --learning の併用（E）で切り替わる",
+   "mutability_note": "W/C: 再設計 論点1（新規のトリガーは条件の検出と発議の機会の提供までに限る）の適用。発議の間隔の値は世界の状態 w['official_hypothesis_conventions'] に置かれ履歴が記録される（2026-12-25）が、初期値はコード定数 REVIEW_COOLDOWN であり、世界の内側の手続きで変える形はまだ無い。機構の有効化自体は --stances と --learning の併用（E）で切り替わる。初期値を変える場合は本台帳の改訂として扱う",
    "anchors": [
     {
      "file": "official_hypothesis.py",
@@ -1097,7 +1098,15 @@
     },
     {
      "file": "official_hypothesis.py",
+     "symbol": "params"
+    },
+    {
+     "file": "official_hypothesis.py",
      "symbol": "season_end"
+    },
+    {
+     "file": "quasi_parameters.py",
+     "symbol": "official_hypothesis_conventions"
     }
    ],
    "audit_ref": "P6b 着手宣言（2026-12-19、実装計画 §4）"
@@ -1398,13 +1407,14 @@
   },
   {
    "id": 62,
-   "statement": "不協和の検出は二条件（公式形の重みあたり平均誤差が構成員自身の有効形を相対10%超上回ること、構成員の calib 重みが3.0以上であること）で定義され、公式形と異なる有効形を持つだけでは不協和にならない",
+   "statement": "不協和の検出は二条件（公式形の重みあたり平均誤差が構成員自身の有効形を相対 rel_theta（初期値0.10）超上回ること、構成員の calib 重みが min_weight（初期値3.0）以上であること）で定義され、公式形と異なる有効形を持つだけでは不協和にならない。二条件の値は w['dissonance']['params'] に置かれ、初期値は従来の dissonance.DEFAULTS の値のまま、値の履歴は quasi_parameter_history に dissonance_params として記録される（N-6第4単位、2026-12-25）。値を世界の内側の手続きで変える形はまだ無く、状態の値が変わらない限り振る舞いは従来どおりである。検出の条件は観測の物差しであり、制度の投票で変えられる形にはしていない",
    "category": "主体モデル",
    "source_category": "設計（P6cで追加）",
    "mutability": [
+    "W",
     "C"
    ],
-   "mutability_note": "C: 歴史パッケージ設計 §4（B-2）の検出定義の具体化。閾値は dissonance.DEFAULTS が正本",
+   "mutability_note": "W/C: 歴史パッケージ設計 §4（B-2）の検出定義の具体化。二条件の値は世界の状態 w['dissonance']['params'] に置かれ履歴が記録される（N-6第4単位、2026-12-25）が、初期値は dissonance.DEFAULTS のコード定数であり、世界の内側の手続きで変える形はまだ無い。configure の範囲の検査（rel_theta は0以上、min_weight は0より大きい）は境界の検査である。初期値を変える場合は本台帳の改訂として扱う",
    "anchors": [
     {
      "file": "dissonance.py",
@@ -1417,6 +1427,10 @@
     {
      "file": "dissonance.py",
      "symbol": "CONNECTIONS"
+    },
+    {
+     "file": "quasi_parameters.py",
+     "symbol": "dissonance_params"
     }
    ],
    "audit_ref": "P6c 着手宣言（2026-12-19、実装計画 §4）"
@@ -1855,13 +1869,14 @@
   },
   {
    "id": 83,
-   "statement": "スタンス採用動議の発案は governance の内生的動議の専用段が行う。発案条件と頻度は固定定数である：仮説候補は beliefs 保有成員の過半かつ2名以上が同一 (domain, form) を active として共有すること、専用クールダウン4期・発案確率0.6・重複回避窓8期、ツール候補のパラメータ既定値は motion_fee amount=10（直近4期の動議4件以上が契機）・review_cycle seasons=8（制度年齢8期以上が契機）・dissonance_fine amount=10（open な不協和が契機）。発案は動議の提出までで、公式化の決定は従来どおり投票に残る（台帳 #39 と両立）。フラグ --stance-proposals が off の世界では発案段は走らず乱数も消費しない",
+   "statement": "スタンス採用動議の発案は governance の内生的動議の専用段が行う。発案条件と頻度は世界の慣行として世界の状態に置かれる（N-6第2単位・第3単位、2026-12-25）：仮説候補は beliefs 保有成員の過半かつ min_sharers（初期値2）名以上が同一 (domain, form) を active として共有すること、専用クールダウン（cooldown、初期値4期）・発案確率（probability、初期値0.6）・重複回避窓（duplicate_window、初期値8期）・根拠の上限（max_evidence_refs、初期値3）は w['stance_proposal_conventions'] に、ツール候補の既定値 motion_fee amount（motion_fee_amount、初期値10。直近 motion_fee_window 期（初期値4）の動議 motion_fee_min_motions 件（初期値4）以上が契機）・review_cycle seasons（review_cycle_seasons、初期値8。制度年齢 review_cycle_min_age 期（初期値8）以上が契機）と執行の見直しの条件（review_enforcement_count、初期値10件。review_cooldown、初期値4期）は w['constraint_tools']['conventions'] に置かれ、初期値は従来の定数の値のまま、値の履歴は quasi_parameter_history に記録される。値を世界の内側の手続きで変える形はまだ無く、状態の値が変わらない限り振る舞いは従来どおりである。dissonance_fine amount=10（open な不協和が契機）は事例の観測が無いため固定定数のままである。発案は動議の提出までで、公式化の決定は従来どおり投票に残る（台帳 #39 と両立）。フラグ --stance-proposals が off の世界では発案段は走らず乱数も消費しない",
    "category": "社会状態",
    "source_category": "設計（スタンス採用発案単位、2026-12-20 着手宣言 §0・§2.3）",
    "mutability": [
+    "W",
     "C"
    ],
-   "mutability_note": "C: 実験変数フラグ --stance-proposals（種別 (i)）の内側でのみ働く固定定数。値を変える場合は本台帳の改訂として扱う",
+   "mutability_note": "W/C: 実験変数フラグ --stance-proposals（種別 (i)）の内側でのみ働く。発案条件・頻度とツール候補・執行の見直しの値は世界の状態（w['stance_proposal_conventions'] と w['constraint_tools']['conventions']）に置かれ履歴が記録される（N-6第2単位・第3単位、2026-12-25）が、初期値はコード定数であり、世界の内側の手続きで変える形はまだ無い。dissonance_fine の金額は固定定数のままである。初期値を変える場合は本台帳の改訂として扱う",
    "anchors": [
     {
      "file": "stance_proposals.py",
@@ -1882,6 +1897,14 @@
     {
      "file": "stance_proposals.py",
      "symbol": "candidates"
+    },
+    {
+     "file": "stance_proposals.py",
+     "symbol": "params"
+    },
+    {
+     "file": "constraint_tools.py",
+     "symbol": "conventions"
     },
     {
      "file": "governance.py",

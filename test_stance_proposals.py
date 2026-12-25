@@ -16,6 +16,7 @@ import unittest
 import constraint_tools
 import engine as e
 import governance as gov
+import history_base as hb
 import institutions as inst
 import media
 import procedure_versions as pv
@@ -125,6 +126,26 @@ class Candidates(unittest.TestCase):
         self.assertEqual(content['evidence_refs'], ['e101', 'e102'])
         self.assertTrue(stances.validate_value(w, g, value))
         self.assertEqual([r['target'] for r in refs], ['e101', 'e102'])
+
+    def test_string_evidence_refs_record_in_history_world(self):
+        # Regression (2026-12-25, Actions 51682918553): with
+        # --history-records on, proposing the hypothesis candidate
+        # raised 'event ref target must be an event id (int)', because
+        # the string evidence ids were converted to event refs.
+        w, g = make_world()
+        hb.configure(w, True)
+        share_majority(w)
+        value, origin, refs = sp.candidates(
+            w, g, 'a', MEMBERS, actor='01')[0]
+        self.assertEqual([r['target_kind'] for r in refs],
+                         ['experience', 'experience'])
+        self.assertEqual([r['target'] for r in refs], ['e101', 'e102'])
+        api = StubApi()
+        self.assertTrue(gov.propose(w, api, '01', 'a', 'stance', value,
+                                    origin, refs=refs))
+        recorded = hb.all_recorded_refs(w)
+        self.assertEqual(recorded, refs)
+        self.assertEqual(hb.check_refs(w, recorded, w['period'] + 1), [])
 
     def test_no_majority_no_hypothesis_candidate(self):
         w, g = make_world()

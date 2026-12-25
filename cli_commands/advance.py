@@ -281,6 +281,10 @@ def run(args):
         if args.stances:
             import stances
             stances.configure(w,True);changed=True
+        if args.stances or args.learning:
+            import official_hypothesis
+            if official_hypothesis.enabled(w):
+                official_hypothesis.configure(w);changed=True
         if args.lifecourse:
             import lifecourse
             lifecourse.configure(w,True);changed=True

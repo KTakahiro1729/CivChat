@@ -35,7 +35,7 @@ generate() (Gemini path only): mixed-form no-idea candidates are
 rewritten to the canonical {"no_idea": reason} form before engine
 validation, and placeholder-only ones are rejected.
 """
-import json, os, subprocess, sys, time, urllib.request
+import json, os, subprocess, sys, time, urllib.error, urllib.request
 from pathlib import Path
 import batch_creation, evolution, residuals
 import innovation_selection as selection
@@ -65,7 +65,7 @@ DEFAULT_GEMINI_MODEL = 'gemini-3.1-flash-lite'
 def resolve_config(model=None, server=None, source=None):
     """Resolve model/server paths and runtime knobs (argument > env > default)."""
     source = (source or os.environ.get('CIVCHAT_LLM_SOURCE') or 'local').lower()
-    if source not in ('local', 'gemini'):
+    if source not in ('local', 'gemini', 'gemini-api'):
         raise ValueError(f"unknown --llm-source: {source} (expected 'local' or 'gemini')")
     return dict(
         source=source,
@@ -81,6 +81,11 @@ def resolve_config(model=None, server=None, source=None):
 
 def check_available(cfg):
     """Fail fast and clearly when the configured propose source is absent."""
+    if cfg.get('source') == 'gemini-api':
+        if not os.environ.get('GEMINI_API_KEY'):
+            raise ValueError('GEMINI_API_KEY is not set (the gemini-api propose '
+                             'source reads the key from that environment variable)')
+        return
     if cfg.get('source') == 'gemini':
         if not cfg['gemini_helper'].is_file():
             raise ValueError(f"gemini helper not found: {cfg['gemini_helper']} "
@@ -261,6 +266,95 @@ class GeminiBackend:
             self._record(rec)
 
 
+
+class GeminiApiBackend:
+    """Propose/compile source calling the Gemini Developer API directly.
+
+    Used inside GitHub Actions, where the custom.gemini connector helper
+    (and its registered credential) is not available. The key is read
+    from the GEMINI_API_KEY environment variable (a repository secret)
+    and is never logged. The request shape mirrors the connector
+    helper: POST /v1beta/models/{model}:generateContent with the
+    x-goog-api-key header and no generationConfig beyond
+    maxOutputTokens, so the sampling behaviour matches the helper path
+    used by the earlier emergence runs. Every call is recorded like
+    GeminiBackend records it. HTTP failures raise; in particular a 429
+    (quota) is never turned into substitute material by the callers of
+    this backend (see auto_propose).
+    """
+
+    BASE = 'https://generativelanguage.googleapis.com'
+
+    def __init__(self, cfg, log_path=None):
+        self.cfg = cfg
+        self.model = cfg['gemini_model']
+        self.log_path = Path(log_path) if log_path else None
+        self.records = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def _record(self, rec):
+        self.records.append(rec)
+        if self.log_path is not None:
+            with open(self.log_path, 'a', encoding='utf-8') as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + '\n')
+
+    def chat(self, messages, schema=None, max_tokens=2048, temperature=0.8):
+        prompt = '\n\n'.join(m.get('content', '') for m in messages)
+        t0 = time.time()
+        rec = dict(source='gemini-api', model=self.model, prompt=prompt)
+        try:
+            body = {"contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {"maxOutputTokens": max_tokens}}
+            req = urllib.request.Request(
+                f"{self.BASE}/v1beta/models/{self.model}:generateContent",
+                data=json.dumps(body).encode('utf-8'),
+                headers={"Content-Type": "application/json",
+                         "x-goog-api-key": os.environ['GEMINI_API_KEY']},
+                method='POST')
+            opener = urllib.request.build_opener(_NoRedirect())
+            try:
+                with opener.open(req, timeout=300) as r:
+                    payload = json.loads(r.read().decode('utf-8'))
+                    rec['status'] = r.status
+            except urllib.error.HTTPError as e:
+                rec['status'] = e.code
+                detail = e.read().decode('utf-8', 'replace')[:500]
+                raise ValueError(
+                    f'gemini-api generate failed: status={e.code} {detail}')
+            rec['usage'] = payload.get('usageMetadata')
+            texts = []
+            for candidate in payload.get('candidates', []):
+                for part in candidate.get('content', {}).get('parts', []):
+                    if 'text' in part:
+                        texts.append(part['text'])
+            text = ''.join(texts).strip()
+            rec['response'] = text
+            if not text:
+                raise ValueError('gemini-api generate returned no text')
+            if text.startswith('```'):
+                text = text.strip('`')
+                if text.startswith('json'):
+                    text = text[4:]
+                text = text.strip()
+            return text
+        except Exception as e:
+            rec.setdefault('error', f'{type(e).__name__}: {e}')
+            raise
+        finally:
+            rec['seconds'] = round(time.time() - t0, 3)
+            self._record(rec)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        raise RuntimeError('redirect refused, verify the endpoint')
+
+
 def summarize_material(m):
     kind = m.get("kind")
     v = m.get("value") or {}
@@ -414,7 +508,7 @@ def generate(server, row, failures=None, errors=None):
     given) instead of being silently swallowed, so the caller can record
     why generation failed (E-13).
     """
-    gemini = isinstance(server, GeminiBackend)
+    gemini = isinstance(server, (GeminiBackend, GeminiApiBackend))
     for _ in range(ATTEMPTS):
         try:
             text = server.chat(propose_prompt(row, gemini=gemini), schema=CAND_SCHEMA)
@@ -450,7 +544,10 @@ def auto_propose(root, w, p, cfg):
     if not todo:
         return None
     check_available(cfg)
-    if cfg.get('source') == 'gemini':
+    if cfg.get('source') == 'gemini-api':
+        backend = GeminiApiBackend(cfg, log_path=Path(root) / 'llm_propose_log.jsonl')
+        label = cfg['gemini_model']
+    elif cfg.get('source') == 'gemini':
         backend = GeminiBackend(cfg, log_path=Path(root) / 'llm_propose_log.jsonl')
         label = cfg['gemini_model']
     else:
@@ -470,6 +567,10 @@ def auto_propose(root, w, p, cfg):
                                  ref={'request_id': q['id']},
                                  reason=f['error'], payload=f['content'])
             if rows is None and comm_errors and cfg.get('source') != 'gemini':
+                # The gemini-api source takes this branch too: a transport
+                # or quota failure stops the segment instead of publishing
+                # substitute no-idea candidates. Only the local connector
+                # helper path ('gemini') keeps its documented fallback.
                 # Local source: the module contract is that a failed call
                 # stops the run instead of silently substituting material.
                 # Record the communication failure durably (the in-memory

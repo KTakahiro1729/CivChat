@@ -283,10 +283,11 @@ def _stance_segment(w,api,rid,g,members,leader,p,r):
     # the vote decides. Flag off: the segment does not run at all --
     # candidates() is not called, no rng is drawn and the
     # last_stance_proposal key is never made.
+    conventions=stance_proposals.params(w)
     if stance_proposals.enabled(w) \
-            and p-g.get('last_stance_proposal',-99)>=stance_proposals.COOLDOWN:
+            and p-g.get('last_stance_proposal',-99)>=conventions['cooldown']:
         cands=stance_proposals.candidates(w,g,rid,members,actor=leader)
-        if cands and r.random()<stance_proposals.PROBABILITY:
+        if cands and r.random()<conventions['probability']:
             value,origin,refs=cands[0]
             if propose(w,api,leader,rid,'stance',value,origin,refs=refs):
                 g['last_stance_proposal']=p
@@ -301,7 +302,7 @@ def endogenous_motion(w,api,rid,g,members,r):
         # below happens only when the segment could actually run,
         # and with the stance-proposals flag off nothing is drawn.
         if members and stance_proposals.enabled(w) \
-                and p-g.get('last_stance_proposal',-99)>=stance_proposals.COOLDOWN:
+                and p-g.get('last_stance_proposal',-99)>=stance_proposals.params(w)['cooldown']:
             _stance_segment(w,api,rid,g,members,r.choice(members),p,r)
         return
     history=g['history'][-3:]
