@@ -803,7 +803,7 @@
   ],
   "period": 4,
   "gate": "annual_review",
-  "world_digest": "ec995dc79a26ea7fbed51e9777d6b167e4b8074bbd615921405a24332f52c786",
+  "world_digest": "c82e6c81d4ebff35b91648bbc1cdaba268d2ec7995c90cd0e9715c81acb3a2f6",
   "events_digest": "3a608c6ac768942b3abc71fb845c6a41428b85f5cea4f6c50c195dfe73f554b9",
   "event_count": 91897,
   "event_kind_counts": {
@@ -1473,7 +1473,7 @@
   ],
   "period": 4,
   "gate": "annual_review",
-  "world_digest": "fc3b8fbd92655eb3d1476e2a15a05078bcea75a917878b86b171093857d0c5fe",
+  "world_digest": "efe594ed6ad7f14460830757cb9cc87f16ba099c3aba99ed9fea6f3a7d85d383",
   "events_digest": "3a608c6ac768942b3abc71fb845c6a41428b85f5cea4f6c50c195dfe73f554b9",
   "event_count": 91897,
   "event_kind_counts": {
@@ -1556,7 +1556,7 @@
   ],
   "period": 4,
   "gate": "annual_review",
-  "world_digest": "210ab657b78256dc06b18b078361df0801c9e12ccdbe95d00235887884528931",
+  "world_digest": "bfbc0217c28f9bc7536bfdc498017ef0278e40c2750a397944e526a15d3567fa",
   "events_digest": "c319ddc42c2f74e839dca3e19b66c1f31c896e7cfae019c246f3f109fcc42a57",
   "event_count": 91881,
   "event_kind_counts": {
@@ -1640,7 +1640,7 @@
   ],
   "period": 4,
   "gate": "annual_review",
-  "world_digest": "9a672d70205769dbe02909ec56525a152d42a1804001d0aefd67013635dbc5c1",
+  "world_digest": "dfc9e6e964381f6ff4d6dd9f46f5a680f50f63bcbbc0b7ac05cc6eef907151eb",
   "events_digest": "3a608c6ac768942b3abc71fb845c6a41428b85f5cea4f6c50c195dfe73f554b9",
   "event_count": 91897,
   "event_kind_counts": {
@@ -2128,7 +2128,7 @@
   ],
   "period": 4,
   "gate": "annual_review",
-  "world_digest": "4921cd3badf0a5b10f9c3d05182d3419b20e31dc32520ca90006039397544617",
+  "world_digest": "def81e21d08c0e782234979be2552f0ae406ca0c877d6cfcf1f3746a402b5207",
   "events_digest": "3a608c6ac768942b3abc71fb845c6a41428b85f5cea4f6c50c195dfe73f554b9",
   "event_count": 91897,
   "event_kind_counts": {
@@ -5010,7 +5010,7 @@
   ],
   "period": 4,
   "gate": "annual_review",
-  "world_digest": "bafbe025b699c56c6ff1fbf2886623ba0ae96948c8a6dd25444a7b812c710225",
+  "world_digest": "5388ddf66efb7724cd19348f846d2fc69ba85e540484a57b40277ccb5fe4f76e",
   "events_digest": "115b17dd50d06acd4c95d5453c6cc687e00cc14efdc53ddacb60e9318a693840",
   "event_count": 49008,
   "event_kind_counts": {

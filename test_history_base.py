@@ -57,6 +57,49 @@ class RefShapeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             hb.make_ref('nonsense', 1, 'evidence')
 
+    def test_evidence_ref_keeps_id_forms_apart(self):
+        # An int evidence id is an event id; a string id is a learning
+        # experience (a mining trial's original), not an event. The
+        # string form used to be recorded as an event ref and failed
+        # shape validation in a --history-records world (2026-12-25).
+        self.assertEqual(hb.evidence_ref(7),
+                         {'target_kind': 'event', 'target': 7,
+                          'type': 'evidence', 'lineage': 'epistemic'})
+        ref = hb.evidence_ref('orig-1')
+        self.assertEqual(ref, {'target_kind': 'experience',
+                               'target': 'orig-1', 'type': 'evidence',
+                               'lineage': 'epistemic'})
+        hb.validate_ref_shape(ref)
+        for bad in ('', None, 1.5, True):
+            with self.assertRaises(ValueError):
+                hb.evidence_ref(bad)
+        with self.assertRaises(ValueError):
+            hb.validate_ref_shape({'target_kind': 'experience',
+                                   'target': 7, 'type': 'evidence',
+                                   'lineage': 'epistemic'})
+
+    def test_from_learning_ref_string_id_is_experience(self):
+        ref = hb.from_learning_ref({'id': 'orig-1', 'kind': 'evidence'})
+        self.assertEqual(ref['target_kind'], 'experience')
+        self.assertEqual(ref['target'], 'orig-1')
+        hb.validate_ref_shape(ref)
+
+    def test_experience_ref_soundness_and_unverifiable(self):
+        w = world()
+        w['mining_lab'] = {'trials': [
+            {'original': 'orig-1', 'period': 3},
+            {'original': 'orig-2', 'period': 9}]}
+        self.assertEqual(
+            hb.check_refs(w, [hb.evidence_ref('orig-1')], 5), [])
+        self.assertEqual(hb.ref_unverifiable(w, hb.evidence_ref('orig-1')),
+                         [])
+        # A trial dated after the ref is a future ref.
+        self.assertTrue(hb.check_refs(w, [hb.evidence_ref('orig-2')], 5))
+        # A target in no registry is unverifiable, not an error.
+        ref = hb.evidence_ref('orig-unknown')
+        self.assertEqual(hb.check_refs(w, [ref], 5), [])
+        self.assertTrue(hb.ref_unverifiable(w, ref))
+
     def test_from_learning_ref(self):
         self.assertEqual(
             hb.from_learning_ref({'id': 7, 'kind': 'caused_by'}),

@@ -16,6 +16,10 @@ REGISTRY = [
     dict(name='background_strength', path=('background_strength',), since_key='background_strength'),
     dict(name='background_terms', path=('background_terms',), since_key='background_terms_version'),
     dict(name='execution_gas_influence', path=('execution_gas', 'params', 'influence'), since_key='execution_gas_version'),
+    dict(name='stance_proposal_conventions', path=('stance_proposal_conventions',), since_key='stance_proposals_version'),
+    dict(name='constraint_tool_conventions', path=('constraint_tools', 'conventions'), since_key='constraint_tools_version'),
+    dict(name='dissonance_params', path=('dissonance', 'params'), since_key='dissonance_version'),
+    dict(name='official_hypothesis_conventions', path=('official_hypothesis_conventions',), since_key='official_hypothesis_conventions'),
 ]
 
 MISSING = object()

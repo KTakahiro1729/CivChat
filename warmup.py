@@ -1,6 +1,18 @@
 """Prehistory warm-up: advance a throwaway copy of year 0 with emergence off, then
 carry only institutions and ordinary norms into the real year-0 world.
-Persons, money, ages, families, events and the RNG stream are NOT carried over."""
+Persons, money, ages, families, events and the RNG stream are NOT carried over.
+
+A medium stance and medium_stock are not carried over either
+(2026-12-25): both name an object of the warm-up world by its id, and
+that object does not exist in the real world (an id that happens to
+exist there names a different object). Carrying the stock made
+econ_base.audit_objects fail on an unknown object in the
+hypothesis-chain run (Actions 51683557028), and carrying the stance
+would leave the institution designating an object its members cannot
+hold, with no new medium candidate able to replace it. The institution
+keeps its other stances (hypothesis, tool), whose content names no
+warm-up object, and can adopt a medium of the real world through the
+ordinary motion path."""
 from copy import deepcopy
 
 def advance_copy(w,p,years):
@@ -29,6 +41,15 @@ def graft(w,warm):
         n=deepcopy(g);n.update(members=members,founder=g['founder'] if g['founder'] in members else members[0],
                                formed=0,history=[],contributions={},inactive_seasons={})
         n.pop('phenomenon',None)
+        n.pop('medium_stock',None)
+        stances=n.get('stances')
+        if isinstance(stances,dict):stances.pop('medium',None)
+        if n.get('motions'):
+            n['motions']=[m for m in n['motions']
+                          if not (m.get('status')=='pending'
+                                  and m.get('field')=='stance'
+                                  and isinstance(m.get('value'),dict)
+                                  and m['value'].get('type')=='medium')]
         groups[rid]=n;w['money'][n['account']]=0;kept+=1
     w['institutions']=groups
     norms=deepcopy(warm.get('ordinary_norms',{}));w['ordinary_norms']=norms

@@ -37,18 +37,43 @@ stance, 'stance:{rid}:{version}') and a cause reference (the motion
 or dissonance that triggered it), per design section 4.
 
 Review triggers, read from state per institution: enforcement
-accumulation (>= REVIEW_ENFORCEMENT_COUNT records), departure after
-enforcement (a fined member has since left), open dissonance, and
-membership turnover since adoption. When any holds past the
-cooldown, a repeal motion is proposed (origin 'tool:review').
+accumulation (>= the review_enforcement_count convention records),
+departure after enforcement (a fined member has since left), open
+dissonance, and membership turnover since adoption. When any holds
+past the review_cooldown convention, a repeal motion is proposed
+(origin 'tool:review').
+
+Conventions (N-6 unit 3, 2026-12-25): the candidate defaults and
+triggers in stance_proposals.py (motion_fee amount, its motion
+count and window, review_cycle seasons and minimum institution
+age) and the review conditions below (REVIEW_ENFORCEMENT_COUNT,
+REVIEW_COOLDOWN) are conventions of the world. Their values live
+in w['constraint_tools']['conventions'], seeded from the constants
+at configure() time with the same values (a state saved before
+this unit is filled in with the same values on configure), and
+their history is recorded in quasi_parameter_history through
+quasi_parameters.REGISTRY. Readers use conventions(w), which
+falls back to the constants when the state is absent, so
+behaviour is unchanged until a value in the state is changed. No
+in-world procedure for changing the values is added in this unit:
+the amount and the seasons are already decided per institution by
+its adoption vote, and which institution's vote would change the
+world-wide defaults and review conditions is a separate design
+question. The catalog parameter ranges stay a boundary check, not
+a convention: widening them from inside the world would open a
+way past the boundary the closed catalog exists to hold.
 """
 
 import dissonance
 import governance
+import stance_proposals
 import stances
 
 VERSION = 1
 
+# Review conditions. These constants are the initial values of
+# the world-state conventions (see the module docstring); readers
+# use conventions(w), not the constants.
 REVIEW_ENFORCEMENT_COUNT = 10
 REVIEW_COOLDOWN = 4
 
@@ -112,13 +137,41 @@ def _register():
 _register()
 
 
+def _convention_defaults():
+    out = stance_proposals.tool_convention_defaults()
+    out['review_enforcement_count'] = REVIEW_ENFORCEMENT_COUNT
+    out['review_cooldown'] = REVIEW_COOLDOWN
+    return out
+
+
+def conventions(w):
+    """The tool conventions in force in this world.
+
+    Pure read: the values in w['constraint_tools']['conventions']
+    over the initial constants. A world without that state reads
+    exactly the constants, so its behaviour is unchanged.
+    """
+    out = _convention_defaults()
+    state = w.get('constraint_tools')
+    if isinstance(state, dict):
+        stored = state.get('conventions')
+        if isinstance(stored, dict):
+            for key in out:
+                if key in stored:
+                    out[key] = stored[key]
+    return out
+
+
 def configure(w, on=True):
     if on:
         w['constraint_tools_version'] = VERSION
-        w.setdefault('constraint_tools', {
+        state = w.setdefault('constraint_tools', {
             'version': VERSION, 'enforcements': [], 'cases': [],
             'handled_cases': [], 'seq': 0,
             'adoption_watch': {}})
+        stored = state.setdefault('conventions', {})
+        for key, value in _convention_defaults().items():
+            stored.setdefault(key, value)
     else:
         w.pop('constraint_tools_version', None)
 
@@ -245,7 +298,7 @@ def review_signals(w, rid, g, stance, watch):
     state = _state(w)
     signals = []
     own = [r for r in state['enforcements'] if r['institution'] == rid]
-    if len(own) >= REVIEW_ENFORCEMENT_COUNT:
+    if len(own) >= conventions(w)['review_enforcement_count']:
         signals.append('enforcement_accumulation')
     fined = {r['actor'] for r in own if r['outcome'] in ('fined',)}
     members = set(g.get('members', []))
@@ -263,7 +316,8 @@ def _review_sweep(w, api, rid, g, stance, watch):
     if not signals:
         return []
     last = watch.get('last_review_period')
-    if last is not None and w['period'] + 1 - last < REVIEW_COOLDOWN:
+    if last is not None and w['period'] + 1 - last \
+            < conventions(w)['review_cooldown']:
         return []
     members = sorted(m for m in g.get('members', [])
                      if w['actors'].get(m, {}).get('alive', True))

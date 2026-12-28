@@ -7608,6 +7608,93 @@
     "value": 12
    }
   },
+  "gate_compile.py": {
+   "ACTIVITIES": {
+    "type": "tuple",
+    "value": [
+     {
+      "type": "str",
+      "value": "work"
+     },
+     {
+      "type": "str",
+      "value": "production"
+     },
+     {
+      "type": "str",
+      "value": "research"
+     },
+     {
+      "type": "str",
+      "value": "maintenance"
+     },
+     {
+      "type": "str",
+      "value": "learn"
+     },
+     {
+      "type": "str",
+      "value": "create"
+     },
+     {
+      "type": "str",
+      "value": "social"
+     },
+     {
+      "type": "str",
+      "value": "rest"
+     },
+     {
+      "type": "str",
+      "value": "trade"
+     },
+     {
+      "type": "str",
+      "value": "care"
+     },
+     {
+      "type": "str",
+      "value": "training"
+     },
+     {
+      "type": "str",
+      "value": "aid"
+     },
+     {
+      "type": "str",
+      "value": "family"
+     },
+     {
+      "type": "str",
+      "value": "civic"
+     },
+     {
+      "type": "str",
+      "value": "negotiation"
+     },
+     {
+      "type": "str",
+      "value": "publication"
+     },
+     {
+      "type": "str",
+      "value": "service"
+     },
+     {
+      "type": "str",
+      "value": "investment"
+     }
+    ]
+   },
+   "ATTEMPTS": {
+    "type": "int",
+    "value": 2
+   },
+   "POLICY": {
+    "type": "str",
+    "value": "You are answering the compile stage of a creation gate in a civilization simulation.\nThe selected idea below was proposed by a resident and frozen by the engine. Do not replace it with a different idea.\nDecide how the resident would actually carry it out, and reply with exactly one JSON object, no commentary.\n\nReply forms (choose one):\n{\"rule\": {\"mode\": MODE, \"activity\": ACTIVITY, \"hours\": H, \"cents\": C}}\n{\"record_only\": \"reason in Japanese\"}\n\nMODE is one of: habit (a repeatable personal practice), trial (an exploratory attempt), group (a collective undertaking; add \"kind\": \"practice_network\" and \"dues\": 0), contract (an exchange or agreement with another person), record (a recording or sharing practice), aid (mutual aid; add \"transfer\": an integer 1-50), tool (making or using a tool or artefact), ritual (a ritual or observance).\nACTIVITY is one of: __ACTIVITIES__.\nhours is an integer 2-4 (time the practice takes each period). cents is an integer 0-20 (money it costs each period).\nUse record_only only when the idea cannot take the form of a repeatable practice at all, for example a one-off expression of feeling or a duplicate of something that already exists. Do not use record_only merely because success is uncertain; an untried idea that can be attempted gets a rule, usually trial.\nWrite the record_only reason in Japanese."
+   }
+  },
   "gate_log.py": {
    "GATES": {
     "type": "tuple",
@@ -7867,6 +7954,10 @@
      {
       "type": "str",
       "value": "obligation"
+     },
+     {
+      "type": "str",
+      "value": "experience"
      }
     ]
    },
@@ -14896,6 +14987,43 @@
     ]
    }
   },
+  "test_gate_compile.py": {
+   "CANDIDATE": {
+    "type": "dict",
+    "value": [
+     [
+      {
+       "type": "str",
+       "value": "name"
+      },
+      {
+       "type": "str",
+       "value": "粉挽きの技術習得"
+      }
+     ],
+     [
+      {
+       "type": "str",
+       "value": "idea"
+      },
+      {
+       "type": "str",
+       "value": "知り合いの粉挽きのもとへ通う。"
+      }
+     ],
+     [
+      {
+       "type": "str",
+       "value": "circumstances"
+      },
+      {
+       "type": "str",
+       "value": "農作業の傍らで思い立った。"
+      }
+     ]
+    ]
+   }
+  },
   "test_init_pop.py": {
    "FARM": {
     "type": "tuple",
@@ -17332,6 +17460,14 @@
     1
    ]
   },
+  "gate_compile.py": {
+   "stat": [
+    2
+   ],
+   "text": [
+    1024
+   ]
+  },
   "gate_log.py": {
    "entry": [
     1
@@ -17812,6 +17948,9 @@
    ]
   },
   "local_llm.py": {
+   "detail": [
+    500
+   ],
    "proc": [
     300
    ],
@@ -20334,6 +20473,23 @@
    ],
    "tool": [
     1
+   ]
+  },
+  "test_gate_compile.py": {
+   "answers": [
+    0,
+    3
+   ],
+   "backend": [
+    3,
+    0
+   ],
+   "reply": [
+    0
+   ],
+   "row": [
+    0,
+    3
    ]
   },
   "test_gate_log_review_g3.py": {

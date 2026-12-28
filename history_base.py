@@ -19,12 +19,23 @@ from_learning_ref converts those without touching learning.py. The
 'belief' kind is retained as an epistemic-internal type whose target is a
 hypothesis id; unifying it is left to the stage that next touches the
 learning refs (P2a / P5), and is recorded as a known seam.
+
+Learning evidence ids are not all event ids (2026-12-25): the mining
+adapter feeds note_outcome the trial's original id, a string, and that
+string is what recent_refs and a hypothesis stance's evidence_refs
+carry. Converting such an id with event_ref made a motion fail shape
+validation in a --history-records world (the hypothesis-chain run,
+Actions 51682918553). String evidence ids therefore get their own
+target kind, 'experience', through evidence_ref(); int ids keep the
+event form. An experience target names a learning experience (a trial
+original), not an event, and is never rewritten into an event id.
 """
 
 VERSION = 1
 
 REF_TYPES = ('evidence', 'precedent', 'recall', 'lineage', 'cause', 'belief')
-TARGET_KINDS = ('event', 'motion', 'hypothesis', 'history', 'obligation')
+TARGET_KINDS = ('event', 'motion', 'hypothesis', 'history', 'obligation',
+                'experience')
 LINEAGES = {'evidence': 'epistemic', 'belief': 'epistemic',
             'precedent': 'normative',
             'recall': 'affective', 'lineage': 'affective',
@@ -74,6 +85,24 @@ def event_ref(event_id, ref_type, weight=None, path=None):
     return make_ref('event', event_id, ref_type, weight, path)
 
 
+def evidence_ref(evidence_id, ref_type='evidence', weight=None, path=None):
+    """A ref to one piece of learning evidence, by its own id form.
+
+    An int id is an event id and keeps the event form. A string id is
+    a learning experience id (the mining trial's original id, as
+    recent_refs carries it) and gets the 'experience' target kind:
+    it does not name an event, so recording it as one would both fail
+    shape validation and claim a target that does not exist.
+    """
+    if type(evidence_id) is int:
+        return event_ref(evidence_id, ref_type, weight, path)
+    if isinstance(evidence_id, str) and evidence_id:
+        return make_ref('experience', evidence_id, ref_type, weight, path)
+    raise ValueError(
+        f'evidence id must be an event id (int) or an experience id '
+        f'(string): {evidence_id!r}')
+
+
 def motion_ref(mid, ref_type='precedent', weight=None, path=None):
     return make_ref('motion', mid, ref_type, weight, path)
 
@@ -97,9 +126,11 @@ def from_learning_ref(ref):
     kind = ref['kind']
     if kind not in _LEARNING_KIND_MAP:
         raise ValueError(f'unknown learning ref kind: {kind!r}')
-    target_kind = 'hypothesis' if kind == 'belief' else 'event'
-    return make_ref(target_kind, ref['id'], _LEARNING_KIND_MAP[kind],
-                    path='own')
+    if kind == 'belief':
+        return make_ref('hypothesis', ref['id'], 'belief', path='own')
+    # A string learning id names an experience (a trial original), not
+    # an event; evidence_ref keeps the two id forms apart.
+    return evidence_ref(ref['id'], _LEARNING_KIND_MAP[kind], path='own')
 
 
 # --- motion IDs (A-1: sequential ids for governance motions) ----------------
@@ -169,6 +200,10 @@ def validate_ref_shape(ref):
         if not isinstance(target, str):
             raise ValueError(
                 f"{ref['target_kind']} ref target must be a string")
+    elif ref['target_kind'] == 'experience':
+        if not isinstance(target, str) or not target:
+            raise ValueError(
+                'experience ref target must be an experience id string')
     elif ref['target_kind'] == 'hypothesis':
         if isinstance(target, bool) or not isinstance(target, (str, int)):
             raise ValueError(
@@ -255,6 +290,19 @@ def ref_errors(w, ref, period):
                 return ['obligation ref points to a later period']
             return []
         return ['obligation ref target does not exist']
+    if kind == 'experience':
+        # The one registry of experience ids the world keeps is the
+        # mining lab's trial rows (original id + period). A target
+        # found there is checked for future dating like any other; a
+        # target not found there is not an error here -- the record
+        # layer holds no other registry it could be checked against,
+        # so ref_unverifiable reports that limit instead.
+        for row in w.get('mining_lab', {}).get('trials', []):
+            if row.get('original') == target:
+                if row.get('period', 0) > period:
+                    return ['experience ref points to a later period']
+                break
+        return []
     # history: target is '<institution_id>:<period>'
     rid, sep, when = target.rpartition(':')
     if not sep or not when.isdecimal():
@@ -298,6 +346,13 @@ def ref_unverifiable(w, ref):
         validate_ref_shape(ref)
     except ValueError:
         return []
+    if ref['target_kind'] == 'experience':
+        target = ref['target']
+        if any(row.get('original') == target
+               for row in w.get('mining_lab', {}).get('trials', [])):
+            return []
+        return ['experience ref target is in no registry the record '
+                'layer can check; its existence was not checked']
     if ref['target_kind'] != 'event':
         return []
     target = ref['target']

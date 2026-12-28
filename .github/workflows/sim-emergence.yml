@@ -1,0 +1,342 @@
+# Emergence segment run: one segment of a phase-on run whose creation
+# gates are answered inside the job (propose and compile, Gemini API).
+#
+# This is the Actions form of the gate-interactive emergence run that
+# sim-run.yml refuses (--llm-propose there stays rejected). The gate
+# loop is .github/scripts/emergence_gate_run.py: advance stops at a
+# creation gate, local_llm.auto_propose (gemini-api source) publishes
+# candidates, gate_compile.auto_compile answers with the fixed policy,
+# and advance resumes, until the segment target. A model transport or
+# quota failure fails the segment with the gate left unanswered; the
+# continuation bundle is still packed, and the next segment in continue
+# mode answers that gate first. No substitute material is published
+# for a failed call.
+#
+# The Gemini key comes from the repository secret GEMINI_API_KEY. The
+# job fails immediately when the secret is absent, before any advance.
+# Only simulation state is sent to the model. On the free tier the
+# provider may use inputs and outputs to improve its products.
+#
+# Fresh mode starts at year 0 with phase on / annual review off and the
+# caller's extra_args (the preregistered condition bundle). Continue
+# mode forks the previous segment's bundle and takes no extra_args:
+# the layers are already configured in the carried world, and a pending
+# creation gate must be answered before any experiment setting could be
+# re-applied. Retrieval (artifact, bundle, fingerprint branch) mirrors
+# sim-run.yml.
+
+name: Sim emergence segment
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_name:
+        description: "Run directory name for this segment. Lowercase letters, digits, '.', '_' or '-'."
+        required: true
+        type: string
+      years:
+        description: "Years in this segment"
+        required: true
+        type: string
+        default: "5"
+      extra_args:
+        description: "Fresh mode only: additional space-separated run.py advance flags (the preregistered bundle). Ignored in continue mode."
+        required: false
+        type: string
+        default: ""
+      timeout_minutes:
+        description: "Job timeout in minutes (platform maximum is 360)"
+        required: true
+        type: number
+        default: 300
+      retention_days:
+        description: "Artifact retention in days (platform maximum is 90)"
+        required: true
+        type: number
+        default: 90
+      results_branch:
+        description: "Branch that receives the result fingerprint commit. Empty means the dispatched branch. Never use main."
+        required: false
+        type: string
+        default: ""
+      mode:
+        description: "'fresh' starts at year 0. 'continue' forks the previous segment's bundle and answers any pending gate first."
+        required: true
+        type: choice
+        options: [fresh, continue]
+        default: fresh
+      source_bundle_artifact:
+        description: "Continue mode: name of the previous segment's bundle artifact (sim-run-bundle-<previous run_name>)."
+        required: false
+        type: string
+        default: ""
+      source_bundle_run_id:
+        description: "Continue mode: workflow run id of the previous segment."
+        required: false
+        type: string
+        default: ""
+      expect_checkpoint:
+        description: "Continue mode: final checkpoint the restored bundle must carry."
+        required: false
+        type: string
+        default: ""
+      expect_chunks_sha256:
+        description: "Continue mode (optional): expected chunks listing_sha256 of the restored bundle."
+        required: false
+        type: string
+        default: ""
+      expect_events_sha256:
+        description: "Continue mode (optional): expected events.sqlite sha256 of the restored bundle."
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  sim-emergence:
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ fromJSON(inputs.timeout_minutes) }}
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+    steps:
+      - name: Validate inputs and the model secret
+        run: |
+          if ! printf '%s' "${{ inputs.run_name }}" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*$'; then
+            echo "run_name must match ^[A-Za-z0-9][A-Za-z0-9._-]*$" >&2
+            exit 1
+          fi
+          case " ${{ inputs.extra_args }} " in
+            *" --llm-propose "*)
+              echo "extra_args must not carry --llm-propose; the gate loop answers propose itself." >&2
+              exit 1
+              ;;
+          esac
+          if [ "${{ inputs.results_branch }}" = "main" ]; then
+            echo "Result fingerprints must not be committed to main; use a dedicated branch." >&2
+            exit 1
+          fi
+          if [ "${{ inputs.mode }}" = "continue" ]; then
+            if [ -z "${{ inputs.source_bundle_artifact }}" ] || [ -z "${{ inputs.source_bundle_run_id }}" ] || [ -z "${{ inputs.expect_checkpoint }}" ]; then
+              echo "Continue mode requires source_bundle_artifact, source_bundle_run_id and expect_checkpoint." >&2
+              exit 1
+            fi
+          fi
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "Repository secret GEMINI_API_KEY is not set; the gate loop cannot answer. Register the secret and dispatch again." >&2
+            exit 1
+          fi
+
+      - name: Check out the dispatched branch
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12 (same major version as the local environment)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install numpy 1.26.4 (same version as the local environment)
+        run: pip install "numpy==1.26.4"
+
+      - name: Download the continuation bundle (continue mode)
+        if: ${{ inputs.mode == 'continue' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.source_bundle_artifact }}
+          path: downloaded_bundle
+          run-id: ${{ inputs.source_bundle_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Restore and verify the continuation bundle (continue mode)
+        if: ${{ inputs.mode == 'continue' }}
+        env:
+          EXPECT_CHECKPOINT: ${{ inputs.expect_checkpoint }}
+          EXPECT_CHUNKS_SHA256: ${{ inputs.expect_chunks_sha256 }}
+          EXPECT_EVENTS_SHA256: ${{ inputs.expect_events_sha256 }}
+        run: |
+          # upload-artifact strips the uploaded directory itself, but be
+          # forgiving if the bundle lands one level down.
+          src=""
+          if [ -f downloaded_bundle/LATEST ]; then
+            src=downloaded_bundle
+          else
+            for d in downloaded_bundle/*/; do
+              if [ -f "$d/LATEST" ]; then src="${d%/}"; break; fi
+            done
+          fi
+          if [ -z "$src" ]; then
+            echo "No LATEST marker found in the downloaded bundle." >&2
+            find downloaded_bundle -maxdepth 2 | head -50 >&2
+            exit 1
+          fi
+          mv "$src" source_run
+          verify=(python .github/scripts/sim_bundle.py verify
+            --run-dir source_run
+            --expect-checkpoint "$EXPECT_CHECKPOINT")
+          if [ -n "$EXPECT_CHUNKS_SHA256" ]; then
+            verify+=(--expect-chunks-sha256 "$EXPECT_CHUNKS_SHA256")
+          fi
+          if [ -n "$EXPECT_EVENTS_SHA256" ]; then
+            verify+=(--expect-events-sha256 "$EXPECT_EVENTS_SHA256")
+          fi
+          "${verify[@]}"
+
+      - name: Run the segment through its creation gates
+        id: sim
+        env:
+          RUN_NAME: ${{ inputs.run_name }}
+          YEARS: ${{ inputs.years }}
+          EXTRA_ARGS: ${{ inputs.extra_args }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          case "$YEARS" in ''|*[!0-9]*) echo "years must be a positive integer (got: $YEARS)" >&2; exit 1 ;; esac
+          set +e
+          if [ "$MODE" = "continue" ]; then
+            # Fork the restored bundle into this segment's run directory
+            # (run.fork, via the bundle packer), then let the gate loop
+            # answer any pending gate and advance this segment's span.
+            python .github/scripts/sim_bundle.py pack --run-dir source_run --out "$RUN_NAME" > bundle_fork.json
+            code=$?
+            if [ $code -eq 0 ]; then
+              PYTHONHASHSEED=0 python .github/scripts/run_measured.py --out measure.json -- python .github/scripts/emergence_gate_run.py --run "$RUN_NAME" --years "$YEARS" > advance_stdout.jsonl 2> advance_stderr.txt
+              code=$?
+            fi
+            printf 'continue %s years=%s\n' "$RUN_NAME" "$YEARS" > run_command.txt
+          else
+            args=(advance --start year0 --out "$RUN_NAME" --years "$YEARS" --phase on --annual-review off --experimental)
+            if [ -n "$EXTRA_ARGS" ]; then
+              read -ra extra <<< "$EXTRA_ARGS"
+              args+=("${extra[@]}")
+            fi
+            printf 'PYTHONHASHSEED=0 python run.py' > run_command.txt
+            printf ' %q' "${args[@]}" >> run_command.txt
+            printf '\n+ emergence_gate_run.py --run %s\n' "$RUN_NAME" >> run_command.txt
+            PYTHONHASHSEED=0 python run.py "${args[@]}" > advance_stdout.jsonl 2> advance_stderr.txt
+            code=$?
+            if [ $code -eq 0 ]; then
+              PYTHONHASHSEED=0 python .github/scripts/run_measured.py --out measure.json -- python .github/scripts/emergence_gate_run.py --run "$RUN_NAME" >> advance_stdout.jsonl 2>> advance_stderr.txt
+              code=$?
+            fi
+          fi
+          set -e
+          if [ -f measure.json ]; then
+            python - <<'PYEOF'
+          import json
+          with open("measure.json") as f:
+              m = json.load(f)
+          with open("advance_wall.txt", "w") as f:
+              f.write("%d\n" % round(m["wall_seconds"]))
+          PYEOF
+          else
+            echo 0 > advance_wall.txt
+          fi
+          exit $code
+
+      - name: Read back the run status
+        if: always()
+        env:
+          RUN_NAME: ${{ inputs.run_name }}
+        run: python run.py status --run "$RUN_NAME" > status_raw.json || echo '{}' > status_raw.json
+
+      - name: Upload the full run output as an artifact
+        id: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sim-run-output-${{ inputs.run_name }}
+          path: |
+            ${{ inputs.run_name }}
+            advance_stdout.jsonl
+            advance_stderr.txt
+            status_raw.json
+            run_command.txt
+            measure.json
+          retention-days: ${{ inputs.retention_days }}
+
+      - name: Pack the continuation bundle for the next segment
+        if: always()
+        env:
+          RUN_NAME: ${{ inputs.run_name }}
+        run: python .github/scripts/sim_bundle.py pack --run-dir "$RUN_NAME" --out bundle_out
+
+      - name: Upload the continuation bundle as an artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sim-run-bundle-${{ inputs.run_name }}
+          path: bundle_out
+          retention-days: ${{ inputs.retention_days }}
+
+      - name: Commit the result fingerprint back to the results branch
+        if: always()
+        env:
+          SIM_OUTCOME: ${{ steps.sim.outcome }}
+          UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
+          RUN_NAME: ${{ inputs.run_name }}
+          RESULTS_BRANCH: ${{ inputs.results_branch }}
+          META_YEARS: ${{ inputs.years }}
+          META_PHASE: "on"
+          META_ANNUAL_REVIEW: "off"
+          META_SF_OFF: "false"
+          META_EXPERIMENTAL: "true"
+          META_EXTRA_ARGS: ${{ inputs.extra_args }}
+          META_MODE: ${{ inputs.mode }}
+          META_SOURCE_BUNDLE_ARTIFACT: ${{ inputs.source_bundle_artifact }}
+          META_SOURCE_BUNDLE_RUN_ID: ${{ inputs.source_bundle_run_id }}
+          META_EXPECT_CHECKPOINT: ${{ inputs.expect_checkpoint }}
+        run: |
+          target="$RESULTS_BRANCH"
+          if [ -z "$target" ]; then target="${{ github.ref_name }}"; fi
+          python - <<'PYEOF'
+          import json, os
+          meta = {
+              "run_name": os.environ["RUN_NAME"],
+              "years": os.environ["META_YEARS"],
+              "phase": os.environ["META_PHASE"],
+              "annual_review": os.environ["META_ANNUAL_REVIEW"],
+              "sf_off": os.environ["META_SF_OFF"] == "true",
+              "experimental": os.environ["META_EXPERIMENTAL"] == "true",
+              "extra_args": os.environ["META_EXTRA_ARGS"],
+              "mode": os.environ["META_MODE"],
+              "source_bundle_artifact": os.environ["META_SOURCE_BUNDLE_ARTIFACT"] or None,
+              "source_bundle_run_id": os.environ["META_SOURCE_BUNDLE_RUN_ID"] or None,
+              "expect_checkpoint": os.environ["META_EXPECT_CHECKPOINT"] or None,
+              "workflow_run_id": os.environ.get("GITHUB_RUN_ID"),
+              "workflow_run_url": "%s/%s/actions/runs/%s" % (
+                  os.environ.get("GITHUB_SERVER_URL", "https://github.com"),
+                  os.environ.get("GITHUB_REPOSITORY", ""),
+                  os.environ.get("GITHUB_RUN_ID", ""),
+              ),
+              "dispatched_ref": os.environ.get("GITHUB_REF_NAME"),
+          }
+          with open("meta.json", "w") as f:
+              json.dump(meta, f, indent=2, sort_keys=True)
+          PYEOF
+          python .github/scripts/sim_fingerprint.py \
+            --world-digest \
+            --kind actions \
+            --run-dir "$RUN_NAME" \
+            --stdout advance_stdout.jsonl \
+            --status status_raw.json \
+            --wall-file advance_wall.txt \
+            --measure measure.json \
+            --sim-outcome "$SIM_OUTCOME" \
+            --upload-outcome "$UPLOAD_OUTCOME" \
+            --meta meta.json \
+            --out results.json
+          dest="sim-results/$RUN_NAME"
+          mkdir -p "$dest"
+          cp results.json "$dest/results.json"
+          cp bundle_out/bundle.json "$dest/bundle.json" || true
+          cp measure.json "$dest/measure.json" || true
+          cp emergence_gate_summary.json "$dest/emergence_gate_summary.json" || true
+          cp advance_stdout.jsonl "$dest/advance_stdout.jsonl" || true
+          cp run_command.txt "$dest/run_command.txt" || true
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$target"
+          git add sim-results
+          git commit -m "Sim run: result fingerprint ($RUN_NAME)"
+          git push origin "HEAD:$target"

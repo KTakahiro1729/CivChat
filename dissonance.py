@@ -46,7 +46,24 @@ declaration): this record lives in this module's own world state and
 only *consumes* existing reference forms; the public surface of
 history_base / decision_records / gate_log is untouched, so the
 record is not a change to the contract v1 public surface.
+
+Detection conditions (N-6 unit 4, 2026-12-25): rel_theta and
+min_weight live in w['dissonance']['params'], seeded from DEFAULTS
+at configure() time with the same values (a state saved before
+this unit, or one missing a key, is filled in with the same values
+on configure), and their history is recorded in
+quasi_parameter_history through quasi_parameters.REGISTRY as
+'dissonance_params'. No in-world procedure for changing the values
+is added in this unit: the two values are the measuring rule for
+detection, not a condition of an institution's own behaviour, and
+a procedure that let an institution change the rule by vote would
+let it remove records about itself by changing the definition.
+The ranges checked in configure() (rel_theta at least zero,
+min_weight above zero) are a boundary check on values handed in
+from outside the world, not a value changeable from inside it.
 """
+
+import math
 
 import learning
 import learning_mining
@@ -73,17 +90,33 @@ CONNECTIONS = {
 }
 
 
+def _validate_param(name, value):
+    if name not in DEFAULTS:
+        raise ValueError(f'unknown dissonance param: {name!r}')
+    if isinstance(value, bool) \
+            or not isinstance(value, (int, float)) \
+            or not math.isfinite(value):
+        raise ValueError(f'invalid dissonance param: {name!r}={value!r}')
+    if name == 'rel_theta' and value < 0:
+        raise ValueError(f'invalid dissonance param: {name!r}={value!r}')
+    if name == 'min_weight' and value <= 0:
+        raise ValueError(f'invalid dissonance param: {name!r}={value!r}')
+
+
 def configure(w, on=True, **params):
     if on:
+        for name, value in params.items():
+            _validate_param(name, value)
         w['dissonance_version'] = VERSION
         state = w.setdefault('dissonance', {
             'version': VERSION, 'params': dict(DEFAULTS),
             'events': [], 'open': {}, 'seq': 0,
             'connections': dict(CONNECTIONS)})
+        state_params = state.setdefault('params', dict(DEFAULTS))
+        for name, value in DEFAULTS.items():
+            state_params.setdefault(name, value)
         for name, value in params.items():
-            if name not in DEFAULTS:
-                raise ValueError(f'unknown dissonance param: {name!r}')
-            state['params'][name] = value
+            state_params[name] = value
     else:
         w.pop('dissonance_version', None)
 

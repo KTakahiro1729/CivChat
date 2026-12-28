@@ -32,6 +32,26 @@ module loads the recognition-side content into it:
   a previous version's review could suppress a new version's first
   review (large review 2026-12-20, U-32).
 
+Convention (2026-12-25, following N-6 units 2-4): REVIEW_COOLDOWN
+is a convention of the world, not physical law. Its value lives in
+the world state as w['official_hypothesis_conventions']
+({'review_cooldown': 4}), seeded from the constant below with the
+same value, and its history is recorded in quasi_parameter_history
+through quasi_parameters.REGISTRY. The value is one world-wide set,
+like the stance proposal cadence: the last-review season is already
+recorded per institution and version, and the interval itself is a
+property of the review procedure, so per-institution copies would
+only multiply state without a procedure that could set them apart.
+Readers use params(w), which falls back to the constant when the
+state key is absent (a world saved or grafted before this change),
+so behaviour is unchanged until a value in the state is changed.
+configure() seeds the state when both --learning and --stances are
+on (called from cli_commands/advance.py, with season_end as a
+backstop for worlds saved before this change). No in-world
+procedure for changing the value is added: which institution's vote
+would change a world-wide cadence is a separate design question,
+the same shape as N-6 unit 2.
+
 Drive point: engine.finish, immediately after
 learning_mining.season_end, and only in worlds with both --learning
 and --stances. Nothing here runs otherwise, and no main-stream
@@ -39,14 +59,50 @@ randomness is consumed (belief stores draw on the learning
 substream, keyed by holder).
 """
 
+import history_base
 import learning
 import stances
 
+# Initial value of the world-state convention (see the module
+# docstring); season_end reads params(w), not the constant.
 REVIEW_COOLDOWN = 4
 
 
 def enabled(w):
     return stances.enabled(w) and learning.enabled(w)
+
+
+def _convention_defaults():
+    return {'review_cooldown': REVIEW_COOLDOWN}
+
+
+def params(w):
+    """The review convention in force in this world.
+
+    Pure read: the world-state value over the initial constant.
+    A world without the state key (saved or grafted before this
+    change) reads exactly the constant, so its behaviour is
+    unchanged.
+    """
+    out = _convention_defaults()
+    state = w.get('official_hypothesis_conventions')
+    if isinstance(state, dict):
+        for key in out:
+            if key in state:
+                out[key] = state[key]
+    return out
+
+
+def configure(w):
+    """Seed the convention state, without overwriting a value
+    already in the state. A no-op unless the machinery is enabled
+    (both --learning and --stances), so worlds where official
+    hypotheses never run gain no state."""
+    if not enabled(w):
+        return
+    state = w.setdefault('official_hypothesis_conventions', {})
+    for key, value in _convention_defaults().items():
+        state.setdefault(key, value)
 
 
 def _full(content):
@@ -187,6 +243,7 @@ def season_end(w, rng, log, api):
     """One season of official-hypothesis machinery, per institution."""
     if not enabled(w):
         return []
+    configure(w)
     import governance
     import learning_mining
     season = w['period']
@@ -224,15 +281,20 @@ def season_end(w, rng, log, api):
         last = reviews.get(str(current['version']))
         surprise = store['surprise'].get(domain, 0.0)
         if surprise > learning.DEFAULTS['theta_review'] \
-                and (last is None or season - last >= REVIEW_COOLDOWN):
+                and (last is None or season - last >= params(w)['review_cooldown']):
             proposer = next(
                 (k for k in sorted(g['members'])
                  if k in w['actors'] and api.live(w['actors'][k])), None)
             if proposer is not None:
                 stats = store['calib'].get(domain)
-                refs = [learning.make_ref(event_id, 'evidence')
-                        for event_id in (stats['recent_refs'][-3:]
-                                         if stats is not None else [])]
+                # Motion refs are history refs: a string evidence id
+                # is a learning experience, not an event id, and the
+                # stage-0 {'id', 'kind'} form is not a history ref at
+                # all -- either form failed record_motion_refs
+                # validation in a --history-records world.
+                refs = [history_base.evidence_ref(evidence_id)
+                        for evidence_id in (stats['recent_refs'][-3:]
+                                            if stats is not None else [])]
                 if governance.propose(
                         w, api, proposer, rid, 'stance',
                         {'action': 'repeal', 'type': 'hypothesis'},
